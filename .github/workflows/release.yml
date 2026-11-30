@@ -17,9 +17,9 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -51,7 +51,7 @@ jobs:
 
       # Builds apps/web (beforeBuildCommand) and bundles .msi + NSIS .exe,
       # then creates the GitHub release for this tag with the installers.
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Public room-api URL baked into the bundled UI (repo variable, not a secret).
@@ -78,7 +78,7 @@ jobs:
     needs: windows
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Bundle public server defaults
         env:
           PEEP_API_URL: ${{ vars.PEEP_API_URL }}
