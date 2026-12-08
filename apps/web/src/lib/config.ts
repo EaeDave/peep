@@ -47,6 +47,13 @@ export const settings = {
 	set micId(v: string) {
 		set('micId', v);
 	},
+	/** Chosen camera (deviceId); empty = system default. */
+	get camId() {
+		return get('camId');
+	},
+	set camId(v: string) {
+		set('camId', v);
+	},
 	/** Noise suppression: strong (GTCRN, default), light (RNNoise) or off. */
 	get noiseMode(): 'strong' | 'light' | 'off' {
 		const v = get('noiseMode');

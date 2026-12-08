@@ -28,6 +28,7 @@
 	let mode = $state<QualityMode>('jogo');
 	let menu = $state(false);
 	let micMenu = $state(false);
+	let camMenu = $state(false);
 	let stripOpen = $state(true);
 	/** Per-person volume popover, opened from a grid cell or a strip thumbnail. */
 	let volumeMenu = $state<{ identity: string; x: number; y: number } | null>(null);
@@ -171,9 +172,21 @@
 			const warning = await session?.setNoiseMode(mode);
 			if (warning) flash(warning);
 		});
+	const openCamMenu = () =>
+		act(async () => {
+			camMenu = !camMenu;
+			micMenu = false;
+			if (camMenu) await session?.loadCams();
+		});
+	const pickCam = (id: string) =>
+		act(async () => {
+			camMenu = false;
+			await session?.setCamDevice(id);
+		});
 	const openMicMenu = () =>
 		act(async () => {
 			micMenu = !micMenu;
+			camMenu = false;
 			if (micMenu) await session?.loadMics();
 		});
 	const pickMic = (id: string) =>
@@ -210,7 +223,7 @@
 	function poke() {
 		controls = true;
 		clearTimeout(hideTimer);
-		hideTimer = setTimeout(() => !menu && !micMenu && !settingsOpen && !volumeMenu && !!focus && (controls = false), 3000);
+		hideTimer = setTimeout(() => !menu && !micMenu && !camMenu && !settingsOpen && !volumeMenu && !!focus && (controls = false), 3000);
 	}
 
 	function onKey(e: KeyboardEvent) {
@@ -489,7 +502,23 @@
 					</div>
 				{/if}
 			</div>
-			<button class:on={session.cameraOn} onclick={toggleCamera} title="Câmera (Ctrl+Shift+C)" aria-pressed={session.cameraOn} aria-label={session.cameraOn ? 'Desligar câmera' : 'Ligar câmera'}><Icon name="camera" size={20} /><span>Câmera</span></button>
+			<div class="menu-anchor mic-group">
+				<button class:on={session.cameraOn} onclick={toggleCamera} title="Câmera (Ctrl+Shift+C)" aria-pressed={session.cameraOn} aria-label={session.cameraOn ? 'Desligar câmera' : 'Ligar câmera'}><Icon name="camera" size={20} /><span>Câmera</span></button>
+				<button class="mic-pick" class:on={session.cameraOn} onclick={openCamMenu} aria-label="Escolher câmera" title="Escolher câmera" aria-expanded={camMenu}><Icon name="chevron-down" size={13} /></button>
+				{#if camMenu}
+					<div class="menu mic-menu">
+						<p>Câmera</p>
+						{#each session.camDevices as d (d.deviceId)}
+							<button aria-pressed={d.deviceId === session.camDeviceId} onclick={() => pickCam(d.deviceId)}>
+								<span class="check">{#if d.deviceId === session.camDeviceId}<Icon name="check" size={14} />{/if}</span>
+								<span class="label">{d.label || 'Câmera sem nome'}</span>
+							</button>
+						{:else}
+							<p>Nenhuma câmera encontrada.</p>
+						{/each}
+					</div>
+				{/if}
+			</div>
 			<div class="menu-anchor mic-group">
 				<button class:on={session.micOn} onclick={toggleMic} aria-pressed={session.micOn} aria-label={session.micOn ? 'Desligar microfone' : 'Ligar microfone'}><Icon name={session.micOn ? 'mic' : 'mic-off'} size={20} /><span>{session.micOn ? 'Microfone' : 'Sem áudio'}</span></button>
 				<button class="mic-pick" class:on={session.micOn} onclick={openMicMenu} aria-label="Escolher microfone" title="Escolher microfone" aria-expanded={micMenu}><Icon name="chevron-down" size={13} /></button>

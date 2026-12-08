@@ -85,7 +85,7 @@ export class Session {
 		// (element.volume stops at 100%). Chrome's echo canceller references all
 		// Chrome output, Web Audio included.
 		webAudioMix: true,
-		videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
+		videoCaptureDefaults: { resolution: VideoPresets.h720.resolution, ...(settings.camId ? { deviceId: settings.camId } : {}) },
 		audioCaptureDefaults: settings.micId ? { deviceId: settings.micId } : undefined
 	});
 
@@ -105,6 +105,8 @@ export class Session {
 	onNotice: ((kind: NoticeKind, name: string) => void) | null = null;
 	micDevices = $state<MediaDeviceInfo[]>([]);
 	micDeviceId = $state(settings.micId);
+	camDevices = $state<MediaDeviceInfo[]>([]);
+	camDeviceId = $state(settings.camId);
 	noiseMode = $state<NoiseMode>(settings.noiseMode);
 	/** Filter actually running on the mic (differs from noiseMode after a fallback). */
 	noiseActive = $state<NoiseMode>('off');
@@ -409,6 +411,24 @@ export class Session {
 		await this.room.switchActiveDevice('audioinput', deviceId);
 		this.micDeviceId = deviceId;
 		settings.micId = deviceId;
+	}
+
+	/** Lists cameras; asks for permission only if labels are hidden. */
+	async loadCams() {
+		// Asking permission lights the webcam briefly: only do it while labels are still hidden.
+		let cams = await Room.getLocalDevices('videoinput', false);
+		if (cams.some((d) => !d.label)) cams = await Room.getLocalDevices('videoinput', true);
+		this.camDevices = cams;
+		this.camDeviceId = this.room.getActiveDevice('videoinput') ?? this.camDeviceId;
+	}
+
+	/** Switches the live camera (if on) and remembers it for next sessions. */
+	async setCamDevice(deviceId: string) {
+		if (!(await this.room.switchActiveDevice('videoinput', deviceId))) {
+			throw new Error('Não foi possível trocar a câmera.');
+		}
+		this.camDeviceId = deviceId;
+		settings.camId = deviceId;
 	}
 
 	// --- Quality sampling: sent to the API for server-side diagnostics. ---
