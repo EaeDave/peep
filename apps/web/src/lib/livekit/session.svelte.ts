@@ -413,15 +413,20 @@ export class Session {
 		settings.micId = deviceId;
 	}
 
-	/** Lists cameras (asks for permission so labels are readable). */
+	/** Lists cameras; asks for permission only if labels are hidden. */
 	async loadCams() {
-		this.camDevices = await Room.getLocalDevices('videoinput', true);
+		// Asking permission lights the webcam briefly: only do it while labels are still hidden.
+		let cams = await Room.getLocalDevices('videoinput', false);
+		if (cams.some((d) => !d.label)) cams = await Room.getLocalDevices('videoinput', true);
+		this.camDevices = cams;
 		this.camDeviceId = this.room.getActiveDevice('videoinput') ?? this.camDeviceId;
 	}
 
 	/** Switches the live camera (if on) and remembers it for next sessions. */
 	async setCamDevice(deviceId: string) {
-		await this.room.switchActiveDevice('videoinput', deviceId);
+		if (!(await this.room.switchActiveDevice('videoinput', deviceId))) {
+			throw new Error('Não foi possível trocar a câmera.');
+		}
 		this.camDeviceId = deviceId;
 		settings.camId = deviceId;
 	}
