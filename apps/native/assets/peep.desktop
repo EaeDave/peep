@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Peep
+Comment=Salas de voz e tela com os amigos
+Exec=peep
+Icon=peep
+StartupWMClass=peep
+Terminal=false
+Categories=Network;AudioVideo;Chat;

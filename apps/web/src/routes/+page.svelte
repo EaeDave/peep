@@ -67,7 +67,7 @@
 					<code>{command}</code>
 					<button class="copy" class:done={copied} onclick={copyCommand} aria-label="Copiar comando de instalação"><Icon name={copied ? 'check' : 'copy'} size={14} />{copied ? 'Copiado' : 'Copiar'}</button>
 				</div>
-				<p class="install-note" aria-live="polite">{copyError || (platform === 'linux' ? 'Plugin Quickshell + Chromium. No seu Omarchy, na sua barra.' : 'App nativo na bandeja. Instalador baixado da release do GitHub.')}</p>
+				<p class="install-note" aria-live="polite">{copyError || (platform === 'linux' ? 'App nativo para Linux x86_64, no menu de apps. Baixado da release do GitHub.' : 'App nativo para Windows x64, no menu Iniciar. Baixado da release do GitHub.')}</p>
 			</section>
 			<p class="alternative">Prefere não usar o terminal? <a href={`${repo}/releases/latest`} target="_blank" rel="noreferrer">Baixe a última release</a></p>
 		</section>

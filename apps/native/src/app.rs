@@ -287,6 +287,7 @@ pub struct Peep {
     _code_events: Subscription,
     /// O painel de compartilhar aberto.
     _share: Option<Subscription>,
+    _updates: Task<()>,
 }
 
 impl Peep {
@@ -295,6 +296,11 @@ impl Peep {
         let config = Config::load(&path);
         platform::sounds::set_enabled(config.sounds);
         platform::set_notify(config.notifications);
+        // O painel da pessoa mostra o botão Atualizar: redesenha quando a atualização muda.
+        let mut updates = crate::update::state();
+        let updates = cx.spawn(async move |this, cx| {
+            while updates.changed().await.is_ok() && this.update(cx, |_, cx| cx.notify()).is_ok() {}
+        });
         let mut this = Self {
             config,
             path,
@@ -317,6 +323,7 @@ impl Peep {
             _connect_events: None,
             _code_events: code_events,
             _share: None,
+            _updates: updates,
         };
         if this.config.ready() {
             this.poll(cx);

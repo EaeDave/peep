@@ -14,29 +14,77 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            built: peep
+            asset: peep-linux-x86_64
+          - os: windows-latest
+            built: peep.exe
+            asset: peep-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            apps/web/package-lock.json
-            apps/desktop/package-lock.json
+      - name: Tag must match the app version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/native/Cargo.toml | head -n1)
+          [[ v$version == "$GITHUB_REF_NAME" ]] || { echo "::error::$GITHUB_REF_NAME does not match apps/native/Cargo.toml ($version)"; exit 1; }
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libglib2.0-dev libva-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+          # webrtc-sys compiles against libwebrtc's hermetic libc++, which needs a newer clang than
+          # Ubuntu's; it calls clang++ from PATH.
+          curl -fsSL https://apt.llvm.org/llvm.sh -o llvm.sh
+          sudo bash llvm.sh
+          llvm=$(printf '%s\n' /usr/lib/llvm-* | sort -V | tail -n1)
+          echo "$llvm/bin" >> "$GITHUB_PATH"
+          # cuda.h enables NVIDIA hardware encoding (libcuda is loaded at runtime, only headers are needed).
+          cuda=cuda_cudart-linux-x86_64-12.9.79-archive
+          curl -fsSL "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/$cuda.tar.xz" -o cuda.tar.xz
+          echo "1f6ad42d4f530b24bfa35894ccf6b7209d2354f59101fd62ec4a6192a184ce99  cuda.tar.xz" | sha256sum -c
+          tar -xJf cuda.tar.xz -C "$RUNNER_TEMP"
+          echo "CUDA_HOME=$RUNNER_TEMP/$cuda" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/desktop/src-tauri
+          workspaces: apps/native
 
-      - run: npm ci
-        working-directory: apps/web
-      - run: npm ci
-        working-directory: apps/desktop
+      - run: cargo build --release --locked --bin peep
+        working-directory: apps/native
+
+      - name: Rename
+        shell: bash
+        run: mkdir dist && mv "apps/native/target/release/${{ matrix.built }}" "dist/${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Install NSIS and minisign
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis minisign
 
       - name: Validate PowerShell installer syntax
         shell: pwsh
@@ -49,46 +97,60 @@ jobs:
           ) | Out-Null
           if ($errors.Count) { throw ($errors | Out-String) }
 
-      # Builds apps/web (beforeBuildCommand) and bundles .msi + NSIS .exe,
-      # then creates the GitHub release for this tag with the installers.
-      - uses: tauri-apps/tauri-action@v0
+      # Windows installs of the old Tauri app only update through latest.json + an NSIS setup.
+      - name: Build the setup for the old Windows app
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          makensis -V2 -DVERSION="$version" -DEXE="$PWD/dist/peep-windows-x86_64.exe" \
+            -DOUT="$PWD/dist/Peep_${version}_x64-setup.exe" scripts/windows-setup.nsi
+
+      # Same minisign key as the old updater (secret TAURI_SIGNING_PRIVATE_KEY, the base64 of a
+      # minisign secret key), signed by Tauri's own CLI so the key format and password match.
+      - name: Sign
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Public room-api URL baked into the bundled UI (repo variable, not a secret).
-          # Empty → the app asks for it on first run.
-          VITE_API_URL: ${{ vars.PEEP_API_URL }}
-          # Site the app windows load (UI ships with the site deploy). Empty → bundled UI.
-          PEEP_WEB_URL: ${{ vars.PEEP_WEB_URL }}
-          # Signs the updater artifacts; the public key lives in tauri.conf.json.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: Peep ${{ github.ref_name }}
-          releaseBody: |
-            **Windows:** baixe o `.msi` ou o `-setup.exe`.
-            **Linux (Omarchy):** baixe `peep-omarchy-plugin.tar.gz` e siga `apps/quickshell/README.md`.
-          releaseDraft: false
-          prerelease: false
-          # latest.json (read by the in-app updater) points at the NSIS setup.
-          updaterJsonPreferNsis: true
-
-  omarchy-plugin:
-    needs: windows
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Bundle public server defaults
-        env:
-          PEEP_API_URL: ${{ vars.PEEP_API_URL }}
-          PEEP_WEB_URL: ${{ vars.PEEP_WEB_URL }}
         run: |
-          jq -n --arg api "$PEEP_API_URL" --arg web "$PEEP_WEB_URL" \
-            '{apiUrl: $api, webUrl: $web}' > apps/quickshell/server-defaults.json
-      - name: Package Omarchy/Quickshell plugin
-        run: tar -czf peep-omarchy-plugin.tar.gz --transform 's,^apps/quickshell,peep,' apps/quickshell
-      - name: Attach to release
+          version=${GITHUB_REF_NAME#v}
+          key=$(sed -n 's/^const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' apps/native/src/update.rs)
+          [[ -n $key ]] || { echo "::error::PUBLIC_KEY not found in apps/native/src/update.rs"; exit 1; }
+          cd dist
+          for file in peep-linux-x86_64 peep-windows-x86_64.exe "Peep_${version}_x64-setup.exe"; do
+            npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$version" "$file"
+            base64 -d "$file.sig" > "$file.minisig"
+            # A release the installed apps would reject must not go out.
+            minisign -V -q -P "$key" -m "$file" -x "$file.minisig"
+          done
+
+      - name: Release files
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          setup="Peep_${version}_x64-setup.exe"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$setup"
+          cp apps/native/assets/peep.desktop apps/native/assets/peep.png \
+            apps/web/static/install.sh apps/web/static/install.ps1 dist/
+          cd dist
+          # Read by the old Tauri updater (endpoint .../releases/latest/download/latest.json).
+          jq -n --arg version "$version" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg url "$url" --rawfile signature "$setup.sig" \
+            '{version: $version, notes: "Peep agora é um app nativo.", pub_date: $date,
+              platforms: {"windows-x86_64": {url: $url, signature: ($signature | rtrimstr("\n"))},
+                          "windows-x86_64-nsis": {url: $url, signature: ($signature | rtrimstr("\n"))}}}' \
+            > latest.json
+          sha256sum peep-linux-x86_64 peep-windows-x86_64.exe "$setup" peep.desktop peep.png > SHA256SUMS
+
+      - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" peep-omarchy-plugin.tar.gz apps/web/static/install.sh apps/web/static/install.ps1 --clobber
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          base="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
+          cd dist
+          gh release create "$GITHUB_REF_NAME" --title "Peep $GITHUB_REF_NAME" --notes "$(printf '%s\n\n%s\n\n%s\n' \
+            "**Linux (x86_64):** \`curl -fsSL $base/install.sh | bash\`" \
+            "**Windows (x64):** \`irm $base/install.ps1 | iex\`" \
+            "Quem já tem o Peep recebe esta versão pelo botão Atualizar.")" \
+            peep-linux-x86_64 peep-linux-x86_64.minisig \
+            peep-windows-x86_64.exe peep-windows-x86_64.exe.minisig \
+            "Peep_${version}_x64-setup.exe" latest.json SHA256SUMS \
+            peep.desktop peep.png install.sh install.ps1

@@ -10,6 +10,7 @@ mod connect;
 mod platform;
 mod room;
 mod theme;
+mod update;
 
 use std::time::Duration;
 
@@ -67,6 +68,10 @@ fn main() {
     } else {
         log::LevelFilter::Warn
     });
+    if std::env::args_os().any(|arg| arg == "--atualizar") {
+        update::from_terminal();
+    }
+    update::start();
 
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
     let mut incoming = match platform::single::claim() {

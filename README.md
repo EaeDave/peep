@@ -5,16 +5,15 @@ Entra por um código curto (`KJ7-29F`), compartilha em até 1080p60, e a sala
 some sozinha quando todo mundo sai. A voz continua no Discord.
 
 Stack: [LiveKit](https://livekit.io) (SFU + TURN) · room-api em Go ·
-frontend SvelteKit · cliente Windows em Tauri v2 · plugin Linux para o
-shell do Omarchy (Quickshell) + Chromium `--app`.
+frontend SvelteKit · app nativo de Windows e Linux em Rust (GPUI + SDK Rust
+do LiveKit).
 Especificação completa: [`docs/PRD.md`](docs/PRD.md).
 
 | Caminho | O quê |
 |---|---|
 | [`apps/api`](apps/api) | room-api (Go): códigos de sala e tokens LiveKit |
-| [`apps/web`](apps/web) | frontend SvelteKit (site; carregado pelo Tauri e pelo Chromium `--app`) |
-| [`apps/desktop`](apps/desktop) | cliente Windows (Tauri v2, bandeja) |
-| [`apps/quickshell`](apps/quickshell) | plugin Linux (Omarchy/Quickshell) — ver README |
+| [`apps/web`](apps/web) | frontend SvelteKit (site, admin e salas no navegador) |
+| [`apps/native`](apps/native) | app nativo de Windows e Linux (Rust) |
 | [`infra`](infra) | docker-compose para Coolify, LiveKit, Traefik — ver [`infra/README.md`](infra/README.md) |
 
 ## Segredos
@@ -22,7 +21,7 @@ Especificação completa: [`docs/PRD.md`](docs/PRD.md).
 Nada sensível fica no repositório. Servidor: variáveis de ambiente
 (`infra/.env.example`). A **chave de acesso ao servidor** é fornecida por quem
 hospeda o Peep; não é o código de uma sala. A engrenagem permite alterar a chave
-e a URL da API no Windows/web, além da URL do site no Omarchy, sem reinstalar.
+e a URL da API no app e no site, sem reinstalar.
 Somente **Salvar** aplica as alterações; **Cancelar** preserva a configuração.
 Os nomes técnicos `INVITE_SECRET`, `peep.secret` e `inviteSecret` continuam
 compatíveis com instalações existentes.
@@ -31,16 +30,16 @@ compatíveis com instalações existentes.
 
 - **Servidor:** push na `main` → Coolify builda `infra/docker-compose.yml`
   (só quando muda `apps/api`, `apps/web` ou `infra`).
-- **Clientes:** `scripts/release.sh patch|minor|major|X.Y.Z` cria a tag `vX.Y.Z`;
-  o GitHub Actions gera os instaladores Windows (`.msi`/`.exe`) no
-  `windows-latest` e anexa o plugin Linux à release. Commits comuns não geram build.
-  A URL pública da API embutida no app vem da variável de repositório `PEEP_API_URL`.
-  O app Windows e o plugin recebem também `PEEP_WEB_URL`: as janelas do app
-  carregam esse site, então mudanças de interface chegam com o deploy, sem
-  release (sem a variável, o app usa a cópia embutida do frontend). Releases só
-  são necessárias para código nativo (Rust/QML). As URLs públicas vêm
-  preenchidas por padrão; uma configuração personalizada salva no dispositivo
-  tem prioridade.
+- **App:** a versão é a de `apps/native/Cargo.toml`.
+  `scripts/release.sh patch|minor|major|X.Y.Z` sobe essa versão, faz o commit e
+  cria a tag `vX.Y.Z`; o GitHub Actions compila `peep` para Linux x86_64
+  (`ubuntu-24.04`) e Windows x64 (`windows-latest`), assina e publica a release.
+  Commits comuns não geram build. Arquivos da release:
+  - `peep-linux-x86_64`, `peep-windows-x86_64.exe` e as assinaturas `.minisig`;
+  - `SHA256SUMS`, `peep.desktop`, `peep.png`, `install.sh` e `install.ps1`;
+  - `latest.json` e `Peep_X.Y.Z_x64-setup.exe`: a ponte para o app Windows
+    antigo (Tauri), cujo updater lê `latest.json`. O setup instala o app novo,
+    desinstala o antigo e abre o Peep.
 
 ## Instalação dos clientes
 
@@ -63,28 +62,29 @@ vê o histórico. Como a sala, o chat é efêmero: mensagens e arquivos ficam s�
 memória e no disco temporário da room-api e somem quando o código da sala expira
 (ou quando o admin a encerra, ou a room-api reinicia).
 
-- **Linux / Omarchy:** o comando `curl` instala o plugin Quickshell da última
-  release. A URL do servidor vem da página, e o segredo é configurado localmente.
-- **Windows:** o comando PowerShell baixa o instalador x64 da última release.
-  Releases sem assinatura digital exigem confirmação explícita; nenhuma política
-  de segurança do Windows é desativada.
+- **Linux (x86_64):** o comando `curl` instala o app em `~/.local/bin/peep`, com
+  `peep.desktop` e o ícone em `~/.local/share`, então ele aparece no menu de
+  apps. Confere o SHA-256 (e a assinatura, se o `minisign` estiver instalado).
+  Remove o plugin antigo da barra do Omarchy
+  (`~/.config/omarchy/plugins/peep`), e só ele. A URL do servidor vem da página;
+  a chave de acesso é informada no app.
+- **Windows (x64):** o comando PowerShell instala o app em
+  `%LOCALAPPDATA%\Programs\Peep\peep.exe` com atalho no menu Iniciar, confere o
+  SHA-256 e desinstala o app Tauri antigo, se houver. Releases sem assinatura
+  digital exigem confirmação explícita; nenhuma política de segurança do Windows
+  é desativada.
 - Prefere inspecionar antes? `install.sh` e `install.ps1` estão disponíveis no
-  site e como anexos da release. A instalação não apaga configurações existentes.
-  Os instaladores resolvem a release pela API do GitHub e usam o endereço
-  versionado do artefato, evitando redirecionamentos `latest/download` em cache.
+  site e como anexos da release. A instalação não apaga a configuração
+  (`~/.config/peep/config.json` ou `%APPDATA%\peep\config.json`), a mesma dos
+  clientes antigos. Os instaladores resolvem a release pela API do GitHub e
+  usam o endereço versionado do artefato, evitando redirecionamentos
+  `latest/download` em cache.
 
 ### Áudio da tela
 
 Navegadores não capturam áudio de janela, e o Chromium no Linux não captura o
-áudio do sistema. Os clientes nativos capturam por conta própria, sem incluir a
-própria chamada (sem eco):
+áudio do sistema:
 
-- **Windows (app):** WASAPI process loopback (Windows 10 2004+). Janela
-  compartilhada → só o áudio daquele app; tela inteira → tudo menos o Peep.
-- **Omarchy:** `peep-audio.sh` cria a fonte PipeWire "Peep: audio da tela" e liga
-  a ela a saída de todos os apps, menos o Chromium do Peep, enquanto a janela da
-  sala estiver aberta. Os alto-falantes não mudam. O portal do Wayland não informa
-  qual janela foi escolhida, então o áudio é sempre o do sistema inteiro.
 - **Navegador comum:** o que o navegador oferece (áudio de aba; tela inteira com
   "Compartilhar áudio do sistema" no Chrome/Windows).
 
@@ -109,9 +109,8 @@ o Leve e depois para a supressão do navegador, com aviso na tela.
 
 - **Avisos:** quem já está na sala é avisado quando alguém entra, sai ou começa a
   compartilhar a tela: aviso na tela + som, e notificação do sistema quando
-  a janela da sala não está em foco (no navegador/Omarchy, pela notificação do
-  Chromium, autorizada no primeiro clique; no app Windows, notificação nativa via
-  `tauri-plugin-notification`). Desliga na engrenagem, seção "Sala".
+  a janela da sala não está em foco (no navegador, pela notificação do
+  Chromium, autorizada no primeiro clique). Desliga na engrenagem, seção "Sala".
 - **Sons da sala:** entrada própria, entrada de alguém, compartilhamento e saída
   própria usam sons do [Kenney](https://kenney.nl) (CC0, `static/sounds/`,
   normalizados a -20 dB); a saída de alguém é sintetizada. Volume padrão de 15%.
@@ -137,21 +136,25 @@ código valer).
 
 ### Atualizações
 
-Os dois clientes mostram a versão atual no rodapé do popup e procuram uma nova
-release ao iniciar e a cada 5 horas. O ícone de recarregar força a busca. Quando
-há versão nova, o rodapé oferece **Atualizar**; nada é instalado sem esse clique.
+O app procura uma release nova ao abrir e a cada 5 horas (API do GitHub,
+`releases/latest`). Quando há versão nova, o painel com o seu nome na lateral
+mostra **Atualizar**; nada é instalado sem esse clique, e com uma sala aberta o
+app pede para sair dela antes. O app baixa o binário do sistema, confere a
+assinatura minisign com a chave embutida (e que ela é da versão anunciada),
+troca o próprio executável e reabre com os mesmos argumentos. No terminal,
+`peep --atualizar` faz o mesmo sem abrir a janela.
 
-- **Windows:** usa o updater do Tauri. A release publica `latest.json` e o setup
-  NSIS assinado com a chave do updater (secret `TAURI_SIGNING_PRIVATE_KEY`; a
-  chave pública fica em `tauri.conf.json`). Pacotes sem assinatura válida são
-  recusados. Não atualiza com uma sala aberta.
-- **Omarchy:** baixa o `install.sh` da release nova e roda
-  `install.sh --update --version vX.Y.Z`, que troca o plugin preservando a
-  configuração e depois reinicia a barra. Instalações em modo desenvolvimento
-  (link simbólico) não são substituídas.
-
-Guarde a chave privada do updater fora do repositório: sem ela, versões futuras
-não conseguem atualizar os apps Windows já instalados.
+- A atualização fica desligada quando a pasta do executável não é gravável pela
+  pessoa (instalação por gerenciador de pacotes) e em builds de desenvolvimento.
+- Quem ainda tem os clientes antigos recebe o app pelo updater deles: no
+  Windows, o `latest.json` aponta para o setup-ponte; no Omarchy, o botão do
+  plugin roda o `install.sh` da release, que instala o app e remove o plugin
+  (depois disso, o Peep abre pelo menu de apps).
+- Assinatura: a mesma chave do updater do Tauri (secret
+  `TAURI_SIGNING_PRIVATE_KEY`, com `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). A
+  chave pública fica em `apps/native/src/update.rs`, e o workflow recusa
+  publicar uma release que não confira com ela. Guarde a chave privada fora do
+  repositório: sem ela, nenhum app instalado consegue se atualizar.
 
 ## Desenvolvimento
 
