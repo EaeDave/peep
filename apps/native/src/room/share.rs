@@ -126,7 +126,7 @@ impl Capture {
         source: Source,
         quality: Quality,
         video: NativeVideoSource,
-        ended: impl FnOnce(&'static str) + Send + 'static,
+        ended: impl FnOnce(String) + Send + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
             quality: Mutex::new(quality),
@@ -139,7 +139,7 @@ impl Capture {
             .name("captura-da-tela".into())
             .spawn(move || {
                 if let Err(why) = capture(source, video, &inner) {
-                    ended(why);
+                    ended(why.to_owned());
                 }
             })
             .expect("thread da captura da tela");

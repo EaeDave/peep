@@ -642,7 +642,7 @@ impl Engine {
             self.mic_failed("Não deu para publicar o microfone nesta sala.");
         }
 
-        let (media, mut stopped) = mpsc::unbounded_channel::<(Media, &'static str)>();
+        let (media, mut stopped) = mpsc::unbounded_channel::<(Media, String)>();
         let mut voices = HashMap::new();
         // Os envios de dados em andamento: soltos aqui, os que faltam são cancelados.
         let mut sending = JoinSet::new();

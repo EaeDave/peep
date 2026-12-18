@@ -23,10 +23,12 @@ use super::{Engine, Share, Sharing};
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Media {
     Screen(u64),
+    /// Só o som da tela: a tela segue sem ele.
+    Sound(u64),
     Camera(u64),
 }
 
-pub(super) type Stopped = mpsc::UnboundedSender<(Media, &'static str)>;
+pub(super) type Stopped = mpsc::UnboundedSender<(Media, String)>;
 
 #[derive(Default)]
 pub(super) struct Published {
@@ -54,6 +56,7 @@ struct Screen {
 }
 
 struct Sound {
+    id: u64,
     track: LocalAudioTrack,
     _capture: ScreenSound,
 }
@@ -82,7 +85,7 @@ fn screen_options(quality: Quality) -> TrackPublishOptions {
     }
 }
 
-fn stopper(stopped: &Stopped, what: Media) -> impl FnOnce(&'static str) + Send + 'static {
+fn stopper(stopped: &Stopped, what: Media) -> impl FnOnce(String) + Send + 'static {
     let stopped = stopped.clone();
     move |why| {
         stopped.send((what, why)).ok();
@@ -127,7 +130,7 @@ impl Engine {
                 return;
             }
             let sound = match share.sound {
-                true => self.start_sound(&local, share.source).await,
+                true => self.start_sound(&local, share.source, stopped).await,
                 false => None,
             };
             self.published.screen = Some(Screen {
@@ -183,7 +186,7 @@ impl Engine {
         }
         match (share.sound, screen.sound.take()) {
             (true, None) if retry_sound => {
-                screen.sound = self.start_sound(&local, share.source).await
+                screen.sound = self.start_sound(&local, share.source, stopped).await
             }
             (false, Some(sound)) => unpublish(&local, sound.track.sid()).await,
             (_, sound) => screen.sound = sound,
@@ -212,20 +215,22 @@ impl Engine {
         );
     }
 
-    async fn start_sound(&mut self, local: &LocalParticipant, source: Source) -> Option<Sound> {
+    /// Começa o som da tela sem esperar a captura: se ela não vingar, o aviso chega por `stopped`
+    /// e a tela segue sem som.
+    async fn start_sound(
+        &mut self,
+        local: &LocalParticipant,
+        source: Source,
+        stopped: &Stopped,
+    ) -> Option<Sound> {
         let options = AudioSourceOptions {
             echo_cancellation: false,
             noise_suppression: false,
             auto_gain_control: false,
         };
         let audio = NativeAudioSource::new(options, sound::RATE, sound::CHANNELS, 0);
-        let capture = match ScreenSound::start(source, audio.clone()) {
-            Ok(capture) => capture,
-            Err(why) => {
-                self.media_error(why);
-                return None;
-            }
-        };
+        let id = self.published.next();
+        let capture = ScreenSound::start(source, audio.clone(), stopper(stopped, Media::Sound(id)));
         let track =
             LocalAudioTrack::create_audio_track("som-da-tela", RtcAudioSource::Native(audio));
         let options = TrackPublishOptions {
@@ -243,6 +248,7 @@ impl Engine {
             .await
         {
             Ok(_) => Some(Sound {
+                id,
                 track,
                 _capture: capture,
             }),
@@ -325,20 +331,29 @@ impl Engine {
         }
     }
 
-    /// Uma captura parou sozinha: sai da sala também, com o aviso.
-    pub(super) async fn media_stopped(&mut self, room: &Room, what: Media, why: &'static str) {
-        let current = match what {
-            Media::Screen(id) => self.published.screen.as_ref().is_some_and(|s| s.id == id),
-            Media::Camera(id) => self.published.camera.as_ref().is_some_and(|c| c.id == id),
-        };
-        if !current {
-            return;
-        }
+    /// Uma captura parou sozinha: sai da sala também, com o aviso. Sem o som, a tela segue.
+    pub(super) async fn media_stopped(&mut self, room: &Room, what: Media, why: String) {
+        let screen = self.published.screen.as_ref();
+        let screen_id = screen.map(|screen| screen.id);
+        let sound_id = screen.and_then(|screen| screen.sound.as_ref().map(|sound| sound.id));
         match what {
-            Media::Screen(_) => self.stop_share(room).await,
-            Media::Camera(_) => self.stop_camera(room).await,
+            Media::Screen(id) if screen_id == Some(id) => {
+                self.stop_share(room).await;
+                self.media_error(why);
+            }
+            Media::Sound(id) if sound_id == Some(id) => {
+                let sound = self.published.screen.as_mut().and_then(|s| s.sound.take());
+                if let Some(sound) = sound {
+                    unpublish(&room.local_participant(), sound.track.sid()).await;
+                }
+                self.media_error(format!("A tela segue sem som: {why}."));
+            }
+            Media::Camera(id) if self.published.camera.as_ref().is_some_and(|c| c.id == id) => {
+                self.stop_camera(room).await;
+                self.media_error(why);
+            }
+            _ => {}
         }
-        self.media_error(why);
     }
 
     /// Passa ao `Snapshot` o tamanho da fonte, que só se sabe depois do primeiro quadro.

@@ -456,6 +456,84 @@ async fn share(
     checks.check("desligar a câmera tira da sala", off, "sem câmera");
 }
 
+/// O som da tela da Ana pelo PipeWire. Mexe no PipeWire de quem roda: só num PipeWire de teste
+/// (`XDG_RUNTIME_DIR` próprio), com `PEEP_ECO_SOM=chega` quando algo toca 660 Hz nele, ou
+/// `PEEP_ECO_SOM=falha` com um `pactl` que trava no PATH. Nos dois casos a tela começa na hora.
+async fn screen_sound(
+    checks: &mut Checks,
+    ana: &Session,
+    ana_state: &mut watch::Receiver<Snapshot>,
+    bia: &Session,
+    state: &mut watch::Receiver<Snapshot>,
+    ear: &mut Ear,
+) {
+    let Some(expect) = std::env::var("PEEP_ECO_SOM").ok() else {
+        println!("pulado som da tela: rode num PipeWire de teste com PEEP_ECO_SOM=chega ou falha");
+        return;
+    };
+    ana.share(Share {
+        source: Source::Test,
+        quality: Quality {
+            height: 720,
+            fps: 30,
+        },
+        sound: true,
+    });
+    let start = std::time::Instant::now();
+    let seen = until(state, |s| named(s, "Ana").is_some_and(|ana| ana.screen)).await;
+    let Some(ana_id) = named(&state.borrow(), "Ana").map(|ana| ana.identity.clone()) else {
+        checks.check("com som pedido, a tela começa", false, "a Ana não aparece");
+        return;
+    };
+    let screen = bia.watch(&ana_id, Feed::Screen);
+    let size = frame(&screen, |_, _| true).await;
+    let took = start.elapsed();
+    checks.check(
+        "com som pedido, a tela começa sem esperar o PipeWire",
+        seen && size.is_some() && took < Duration::from_secs(3),
+        format!("{size:?} em {took:.1?}"),
+    );
+    if expect == "falha" {
+        let warned = until(ana_state, |s| {
+            s.media_error
+                .as_ref()
+                .is_some_and(|(_, why)| why.starts_with("A tela segue sem som"))
+        })
+        .await;
+        let fps = rate(&screen).await;
+        let why = ana_state.borrow().media_error.clone().map(|(_, why)| why);
+        checks.check(
+            "PipeWire travado: a tela segue sem som e avisa",
+            warned && ana_state.borrow().sharing.is_some() && fps >= 24.0,
+            format!("{why:?}, {fps:.1} fps"),
+        );
+    } else {
+        let mut last = Vec::new();
+        let heard = tokio::time::timeout(LIMIT, async {
+            loop {
+                last = listen(&mut ear.heard, 1.0).await;
+                if (peak(&last) - 660.0).abs() <= 4.0 && dbfs(&last) > -50.0 {
+                    return;
+                }
+            }
+        })
+        .await;
+        checks.check(
+            "o som da tela da Ana chega à Bia",
+            heard.is_ok(),
+            format!(
+                "pico em {:.0} Hz, {:.1} dBFS, aviso {:?}",
+                peak(&last),
+                dbfs(&last),
+                ana_state.borrow().media_error
+            ),
+        );
+    }
+    drop(screen);
+    ana.stop_share();
+    until(state, |s| named(s, "Ana").is_some_and(|ana| !ana.screen)).await;
+}
+
 fn named<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a Member> {
     snapshot.members.iter().find(|member| member.name == name)
 }
@@ -742,6 +820,7 @@ async fn echo(checks: &mut Checks) -> Result<()> {
 
     video(checks, &code, &bia, &mut state, &mut ear).await?;
     share(checks, &ana, &mut ana_state, &bia, &mut state).await;
+    screen_sound(checks, &ana, &mut ana_state, &bia, &mut state, &mut ear).await;
 
     drop(ana);
     let left = until(&mut state, |s| s.members.len() == 1).await;

@@ -30,7 +30,7 @@ impl Camera {
     pub fn start(
         video: NativeVideoSource,
         preview: Preview,
-        failed: impl FnOnce(&'static str) + Send + 'static,
+        failed: impl FnOnce(String) + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let inner = stop.clone();
@@ -38,7 +38,7 @@ impl Camera {
             .name("camera".into())
             .spawn(move || {
                 if let Err(why) = capture(&video, &preview, &inner) {
-                    failed(why);
+                    failed(why.to_owned());
                 }
             })
             .expect("thread da câmera");
