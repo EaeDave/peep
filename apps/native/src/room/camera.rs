@@ -64,6 +64,10 @@ fn chosen(id: Option<&str>) -> Option<String> {
 /// As câmeras do sistema para escolher. Só lista: nenhuma é aberta (no Linux, os nomes vêm de
 /// `/dev` e `/sys`).
 pub fn cameras() -> Vec<Choice> {
+    // O Media Foundation precisa de COM na thread que lista; numa thread que já tem (a da
+    // janela), isto não muda nada.
+    #[cfg(windows)]
+    let _com = Apartment::enter();
     let mut found: Vec<Choice> = nokhwa::query(ApiBackend::Auto)
         .unwrap_or_else(|error| {
             log::warn!("lista de câmeras: {error}");

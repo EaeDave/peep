@@ -382,7 +382,8 @@ impl Peep {
             _code_events: code_events,
             _share: None,
             _updates: updates,
-            has_camera: !crate::room::cameras().is_empty(),
+            // Relida ao entrar numa sala: até lá o botão nem aparece.
+            has_camera: true,
             _activation: cx.observe_window_activation(window, Self::on_activation),
             thumbs: HashMap::new(),
         };
@@ -446,7 +447,8 @@ impl Peep {
     }
 
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() {
+        // Só numa sala, onde o botão aparece: listar abre cada dispositivo de vídeo.
+        if window.is_window_active() && self.room.is_some() {
             self.has_camera = !crate::room::cameras().is_empty();
         }
         cx.notify();
