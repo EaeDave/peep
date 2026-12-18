@@ -359,10 +359,12 @@ impl Engine {
         commands: &mut mpsc::UnboundedReceiver<Command>,
         data: mpsc::UnboundedSender<Data>,
     ) -> Option<String> {
-        self.state
-            .send_modify(|snapshot| snapshot.link = Link::Connected);
+        // A lista antes do "conectado": a janela não pode ver a sala conectada e vazia, senão
+        // quem já estava toca o som de quem entra.
         let mut levels = HashMap::new();
         self.refresh(room, &mut levels);
+        self.state
+            .send_modify(|snapshot| snapshot.link = Link::Connected);
 
         let (faults, mut lost) = mpsc::unbounded_channel();
         let alarm = |fault: Fault| -> Lost {

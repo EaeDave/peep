@@ -279,7 +279,10 @@ impl Peep {
 
     /// Fechar o app numa sala é sair dela.
     pub fn in_room(&self) -> bool {
-        self.room.is_some()
+        self.room
+            .as_ref()
+            .and_then(|room| room.snapshot.as_ref())
+            .is_some_and(|snapshot| snapshot.link != Link::Connecting)
     }
 
     /// Consulta as salas a cada 5 s, como o admin faz. Trocar de servidor troca a consulta.

@@ -166,6 +166,7 @@ mod pipe {
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
     use windows::core::{HSTRING, PWSTR};
 
     use super::Message;
@@ -324,6 +325,10 @@ mod pipe {
             }
             result => result?,
         };
+        // Quem foi aberto agora tem o direito de ir para a frente; passa para a primeira cópia,
+        // senão o Windows só pisca o botão na barra.
+        // SAFETY: sem ponteiros; falhar só deixa a janela sem vir para a frente.
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         pipe.write_all(message.encode().as_bytes())
     }
 }

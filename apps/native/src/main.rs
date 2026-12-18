@@ -252,6 +252,10 @@ fn quit(cx: &mut App) {
     }
     cx.spawn(async |cx| {
         sounds::play_and_wait(Sound::SelfLeave).await;
+        // O último pedaço ainda está no buffer da saída quando a mistura termina.
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(150))
+            .await;
         cx.update(|cx| cx.quit());
     })
     .detach();
