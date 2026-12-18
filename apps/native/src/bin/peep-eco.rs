@@ -524,8 +524,39 @@ async fn alone(checks: &mut Checks) -> Result<()> {
     Ok(())
 }
 
+/// `peep-eco gente CÓDIGO Nome...`: põe estas pessoas na sala com um tom no lugar do microfone,
+/// falando e calando em turnos, para conferir a janela. Sai com Ctrl+C.
+async fn people(code: &str, names: &[String]) -> Result<()> {
+    let mut sessions = Vec::new();
+    for (turn, name) in names.iter().enumerate() {
+        let options = Options {
+            muted: false,
+            deafened: false,
+            mic: MicSource::Tone(330.0 + 110.0 * turn as f32),
+        };
+        sessions.push(Session::start(join(code, name).await?, options, tap().0));
+    }
+    println!("gente na sala {code}: {}", names.join(", "));
+    let mut round = 0usize;
+    loop {
+        for (turn, session) in sessions.iter().enumerate() {
+            session.set_muted(!(round + turn).is_multiple_of(3));
+        }
+        round += 1;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
 fn main() {
-    let real = std::env::args().nth(1).as_deref() == Some("real");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("gente") && args.len() > 2 {
+        if let Err(error) = api::RUNTIME.block_on(people(&args[1], &args[2..])) {
+            eprintln!("erro: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let real = args.first().map(String::as_str) == Some("real");
     let mut checks = Checks { failed: 0 };
     let ran = api::RUNTIME.block_on(async {
         match real {

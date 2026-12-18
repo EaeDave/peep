@@ -94,7 +94,7 @@ impl Peep {
                 let faces: Vec<Face> = snapshot.members.iter().take(25).map(Face::from).collect();
                 let tile = tile(area, faces.len());
                 let (columns, _) = grid(faces.len());
-                let tiles: Vec<_> = faces
+                let mut tiles: Vec<_> = faces
                     .iter()
                     .map(|face| {
                         let ring = transition(
@@ -147,21 +147,19 @@ impl Peep {
                             )
                     })
                     .collect();
-                div()
-                    .w(tile.width * columns as f32 + GAP * (columns - 1) as f32)
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
+                // Linhas montadas aqui, não por quebra automática: arredondamento de pixel
+                // jogava o último bloco de uma linha cheia para a linha de baixo.
+                let mut rows = Vec::new();
+                while !tiles.is_empty() {
+                    let rest = tiles.split_off(columns.min(tiles.len()));
+                    rows.push(h_flex().justify_center().gap(GAP).children(tiles));
+                    tiles = rest;
+                }
+                v_flex()
                     .gap(GAP)
-                    .children(tiles)
+                    .children(rows)
                     .when(snapshot.link == Link::Reconnecting, |grid| {
-                        grid.child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .justify_center()
-                                .child(waiting("Reconectando")),
-                        )
+                        grid.child(h_flex().justify_center().child(waiting("Reconectando")))
                     })
             }
             _ => waiting("Conectando"),

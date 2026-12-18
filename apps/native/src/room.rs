@@ -42,6 +42,7 @@ pub enum MicSource {
     /// O microfone padrão do sistema.
     Default,
     /// Um tom contínuo nesta frequência (Hz) no lugar do microfone: teste sem dispositivo.
+    #[allow(dead_code)] // só o peep-eco usa
     Tone(f32),
 }
 
@@ -95,6 +96,7 @@ pub struct Snapshot {
 }
 
 /// Uma mensagem de dados da sala (o chat usa).
+#[allow(dead_code)] // shortcut: o chat entra no PEEP-25 e tira este allow
 #[derive(Clone, Debug)]
 pub struct Data {
     pub from: Option<String>,
@@ -106,6 +108,7 @@ enum Command {
     Muted(bool),
     Deafened(bool),
     Volume(String, f32),
+    #[allow(dead_code)] // shortcut: o chat entra no PEEP-25 e tira este allow
     Publish(Vec<u8>, Option<String>),
 }
 
@@ -167,6 +170,7 @@ impl Session {
     }
 
     /// As mensagens de dados que chegam. Só o primeiro que chamar recebe.
+    #[allow(dead_code)] // shortcut: o chat entra no PEEP-25 e tira este allow
     pub fn data(&self) -> Option<mpsc::UnboundedReceiver<Data>> {
         self.data.lock().unwrap().take()
     }
@@ -189,6 +193,7 @@ impl Session {
 
     /// Manda `payload` para a sala inteira, com entrega garantida. Não espera o envio: uma falha
     /// só vai para o log.
+    #[allow(dead_code)] // shortcut: o chat entra no PEEP-25 e tira este allow
     pub fn publish(&self, payload: Vec<u8>, topic: Option<String>) {
         self.commands.send(Command::Publish(payload, topic)).ok();
     }

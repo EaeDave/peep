@@ -385,32 +385,53 @@ impl Peep {
             self.config.muted || self.config.deafened,
             self.config.deafened,
         );
-        let toggle = |id: &'static str, off: bool, on_icon: IconName, off_icon: IconName| {
-            let icon = Icon::new(if off { off_icon } else { on_icon });
-            Button::new(id).ghost().small().icon(if off {
-                icon.text_color(rgb(theme::LIVE))
-            } else {
-                icon
-            })
+        // Dispositivo que não abriu: o botão fica em amarelo e a dica diz o motivo.
+        let snapshot = self.room.as_ref().and_then(|room| room.snapshot.as_ref());
+        let mic_error = snapshot.and_then(|snapshot| snapshot.mic_error.clone());
+        let output_error = snapshot.and_then(|snapshot| snapshot.output_error.clone());
+        let toggle =
+            |id: &'static str, off: bool, broken: bool, on_icon: IconName, off_icon: IconName| {
+                let icon = Icon::new(if off || broken { off_icon } else { on_icon });
+                Button::new(id).ghost().small().icon(match (off, broken) {
+                    (true, _) => icon.text_color(rgb(theme::LIVE)),
+                    (false, true) => icon.text_color(rgb(theme::WARNING)),
+                    (false, false) => icon,
+                })
+            };
+        let tip = |error: Option<String>, label: &'static str| {
+            error.map_or_else(|| SharedString::from(label), SharedString::from)
         };
-        let mic = toggle("microfone", muted, IconName::Mic, IconName::MicOff)
-            .tooltip(if muted {
+        let mic = toggle(
+            "microfone",
+            muted,
+            mic_error.is_some(),
+            IconName::Mic,
+            IconName::MicOff,
+        )
+        .tooltip(tip(
+            mic_error,
+            if muted {
                 "Abrir microfone"
             } else {
                 "Fechar microfone"
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx)));
+            },
+        ))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx)));
         let sound = toggle(
             "som",
             deafened,
+            output_error.is_some(),
             IconName::Headphones,
             IconName::HeadphoneOff,
         )
-        .tooltip(if deafened {
-            "Ligar som"
-        } else {
-            "Desligar som"
-        })
+        .tooltip(tip(
+            output_error,
+            if deafened {
+                "Ligar som"
+            } else {
+                "Desligar som"
+            },
+        ))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_deafened(cx)));
         let me = avatar(&self.config.name, px(30.));
         let panel = div().flex().flex_shrink_0().border_t_1().border_color(line);
