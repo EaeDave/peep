@@ -89,11 +89,22 @@ fn missing_links(
     else {
         return Vec::new();
     };
+    // O processo de um nó: o dele, ou o do cliente que o criou. O ALSA do PipeWire (o caminho do
+    // cpal, logo o som do próprio Peep) só põe o pid no cliente; sem isto o Peep entrava no som da
+    // tela e quem fala se ouvia de volta.
+    let pid = |props: &serde_json::Value| {
+        number(&props["application.process.id"]).or_else(|| {
+            let client = number(&props["client.id"])?;
+            of_type("PipeWire:Interface:Client")
+                .find(|object| id(object) == Some(client))
+                .and_then(|object| number(&object["info"]["props"]["application.process.id"]))
+        })
+    };
     let streams = |class: &str, keep: &dyn Fn(Option<u64>) -> bool| -> Vec<u64> {
         of_type("PipeWire:Interface:Node")
             .filter(|node| {
                 let props = props(node);
-                props["media.class"] == class && keep(number(&props["application.process.id"]))
+                props["media.class"] == class && keep(pid(&props))
             })
             .filter_map(id)
             .collect()
@@ -544,6 +555,12 @@ mod tests {
                 "media.class": "Stream/Output/Audio", "application.process.id": "500" } } },
             { "id": 30, "type": "PipeWire:Interface:Node", "info": { "props": {
                 "media.class": "Stream/Output/Audio", "application.process.id": 7 } } },
+            // O som do Peep pelo ALSA do PipeWire: o nó sem pid, o cliente com.
+            { "id": 35, "type": "PipeWire:Interface:Node", "info": { "props": {
+                "media.class": "Stream/Output/Audio", "node.name": "alsa_playback.peep",
+                "client.id": 70 } } },
+            { "id": 70, "type": "PipeWire:Interface:Client", "info": { "props": {
+                "application.process.id": 7 } } },
             // Um vídeo em mono.
             { "id": 40, "type": "PipeWire:Interface:Node", "info": { "props": {
                 "media.class": "Stream/Output/Audio", "application.process.id": 600 } } },
@@ -556,6 +573,7 @@ mod tests {
             port(13, 10, "out", "FL"), port(14, 10, "out", "FR"),
             port(21, 20, "out", "FL"), port(22, 20, "out", "FR"),
             port(31, 30, "out", "FL"), port(32, 30, "out", "FR"),
+            port(36, 35, "out", "FL"), port(37, 35, "out", "FR"),
             port(41, 40, "out", "MONO"),
             port(51, 50, "in", "FL"), port(52, 50, "in", "FR"),
             port(61, 60, "in", "MONO"),
