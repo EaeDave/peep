@@ -23,10 +23,6 @@ const IDLE: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "os eventos da sala ainda vão tocar")
-)]
 pub enum Sound {
     SelfJoin,
     Join,
@@ -36,7 +32,6 @@ pub enum Sound {
 }
 
 /// Toca `sound` sem esperar.
-#[expect(dead_code, reason = "os eventos da sala ainda vão tocar")]
 pub fn play(sound: Sound) {
     start(sound, None);
 }

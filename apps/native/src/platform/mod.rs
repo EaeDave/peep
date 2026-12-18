@@ -13,7 +13,6 @@ pub const APP_ID: &str = "app.peep.Peep";
 
 /// Avisa pelo sistema. Com a janela em foco não avisa: o aviso dentro da janela basta. Clicar no
 /// aviso abre a janela.
-#[expect(dead_code, reason = "os eventos da sala ainda vão chamar")]
 pub fn notify(cx: &mut App, title: impl Into<SharedString>, body: impl Into<SharedString>) {
     if cx.active_window().is_some() {
         return;

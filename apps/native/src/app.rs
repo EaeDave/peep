@@ -22,8 +22,55 @@ use crate::api::{self, Person, Server};
 use crate::chat::{Chat, ChatEvent, ChatServer, WIDTH as CHAT_WIDTH};
 use crate::config::{Config, normalize_code};
 use crate::connect::{Connect, ConnectEvent};
+use crate::platform::{self, sounds::Sound};
 use crate::room::{Link, Member, MicSource, Options, Session, Snapshot};
 use crate::theme;
+
+/// O que mudou na sala entre duas notícias do motor e merece som (e aviso com a janela fechada).
+#[derive(Debug, PartialEq)]
+enum Event {
+    /// Acabei de conectar.
+    Entered,
+    Joined(String),
+    Left(String),
+    Shared(String),
+}
+
+/// Compara a sala antes e depois. Antes de conectar não há "antes": quem já estava não conta
+/// como entrando.
+fn events(before: Option<&Snapshot>, after: &Snapshot) -> Vec<Event> {
+    let connected = |snapshot: &Snapshot| snapshot.link != Link::Connecting;
+    let Some(before) = before.filter(|before| connected(before)) else {
+        return if connected(after) {
+            vec![Event::Entered]
+        } else {
+            Vec::new()
+        };
+    };
+    let find = |snapshot: &Snapshot, identity: &str| {
+        snapshot
+            .members
+            .iter()
+            .find(|member| member.identity == identity)
+            .cloned()
+    };
+    let mut found = Vec::new();
+    for member in after.members.iter().filter(|member| !member.me) {
+        match find(before, &member.identity) {
+            None => found.push(Event::Joined(member.name.clone())),
+            Some(old) if member.screen && !old.screen => {
+                found.push(Event::Shared(member.name.clone()))
+            }
+            Some(_) => {}
+        }
+    }
+    for member in before.members.iter().filter(|member| !member.me) {
+        if find(after, &member.identity).is_none() {
+            found.push(Event::Left(member.name.clone()));
+        }
+    }
+    found
+}
 
 actions!(peep, [ToggleSidebar]);
 
@@ -214,6 +261,11 @@ impl Peep {
     /// A janela foi fechada para a bandeja e abriu de novo: o que era da anterior (campos e o
     /// foco) é refeito nesta. A sala não depende da janela e segue igual.
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // O chat também é da janela antiga: some, e a próxima notícia da sala o refaz nesta.
+        if let Some(room) = &mut self.room {
+            room.chat = None;
+            room._chat.clear();
+        }
         let typed = self.code.read(cx).value();
         (self.code, self._code_events) = Self::code_input(window, cx);
         self.code
@@ -398,7 +450,14 @@ impl Peep {
     /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso na janela, se
     /// ela estiver aberta.
     fn leave(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
-        self.room = None;
+        let was_in = self
+            .room
+            .take()
+            .and_then(|room| room.snapshot)
+            .is_some_and(|snapshot| snapshot.link != Link::Connecting);
+        if was_in {
+            platform::sounds::play(Sound::SelfLeave);
+        }
         if let Some(reason) = reason {
             cx.with_window(cx.entity_id(), |window, cx| {
                 window.push_notification(reason, cx)
@@ -416,6 +475,22 @@ impl Peep {
         let Some(room) = &mut self.room else {
             return;
         };
+        let title = format!("Peep · {}", room.label);
+        for event in events(room.snapshot.as_ref(), &snapshot) {
+            let (sound, body) = match event {
+                Event::Entered => (Sound::SelfJoin, None),
+                Event::Joined(name) => (Sound::Join, Some(format!("{name} entrou na sala"))),
+                Event::Left(name) => (Sound::Leave, Some(format!("{name} saiu da sala"))),
+                Event::Shared(name) => (
+                    Sound::Share,
+                    Some(format!("{name} começou a compartilhar a tela")),
+                ),
+            };
+            platform::sounds::play(sound);
+            if let Some(body) = body {
+                platform::notify(cx, title.clone(), body);
+            }
+        }
         let reconnected = snapshot.link == Link::Connected
             && room
                 .snapshot
@@ -425,8 +500,32 @@ impl Peep {
             // O que a sala espalhou com a conexão caída só está no histórico.
             chat.update(cx, |chat, cx| chat.load(cx));
         }
+        // Os dados da sala chegam por aqui, e não direto no chat: o chat é refeito quando a
+        // janela volta da bandeja, e o receptor só é entregue uma vez.
+        if let (None, Some(session)) = (&room._data, &room.session)
+            && let Some(mut data) = session.data()
+        {
+            room._data = Some(cx.spawn(async move |this, cx| {
+                while let Some(packet) = data.recv().await {
+                    // Os tópicos que a room-api e o chat usam; outros recursos usarão outros.
+                    if !matches!(packet.topic.as_deref(), Some("chat" | "typing")) {
+                        continue;
+                    }
+                    let delivered = this.update(cx, |this, cx| {
+                        if let Some(chat) = this.room.as_ref().and_then(|room| room.chat.clone()) {
+                            chat.update(cx, |chat, cx| {
+                                chat.on_data(&packet.payload, packet.from.as_deref(), cx)
+                            });
+                        }
+                    });
+                    if delivered.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         let me = snapshot.members.iter().find(|member| member.me);
-        if let (None, Some(me), Some(session)) = (&room.chat, me, &room.session) {
+        if let (None, Some(me)) = (&room.chat, me) {
             let server = ChatServer {
                 api_url: self.config.api_url.clone(),
                 invite_secret: self.config.invite_secret.clone(),
@@ -434,38 +533,28 @@ impl Peep {
                 name: self.config.name.clone(),
                 identity: me.identity.clone(),
             };
-            let chat = cx.new(|cx| Chat::new(server, window, cx));
-            chat.update(cx, |chat, cx| chat.set_visible(self.chat_open, cx));
-            room._chat = vec![
-                cx.observe(&chat, |_, _, cx| cx.notify()),
-                cx.subscribe(&chat, |this, _, event: &ChatEvent, _| {
-                    let ChatEvent::Publish { payload, topic } = event;
-                    if let Some(session) = this.room.as_ref().and_then(|room| room.session.as_ref())
-                    {
-                        session.publish(payload.clone(), topic.clone());
-                    }
-                }),
-            ];
-            if let Some(mut data) = session.data() {
-                let target = chat.downgrade();
-                room._data = Some(cx.spawn(async move |_, cx| {
-                    while let Some(packet) = data.recv().await {
-                        // Os tópicos que a room-api e o chat usam; outros recursos usarão outros.
-                        if !matches!(packet.topic.as_deref(), Some("chat" | "typing")) {
-                            continue;
+            // A caixa de texto é de uma janela: com a janela fechada na bandeja, o chat nasce
+            // quando ela voltar.
+            let visible = self.chat_open;
+            let chat = cx.with_window(cx.entity_id(), |window, cx| {
+                let chat = cx.new(|cx| Chat::new(server, window, cx));
+                chat.update(cx, |chat, cx| chat.set_visible(visible, cx));
+                chat
+            });
+            if let Some(chat) = chat {
+                room._chat = vec![
+                    cx.observe(&chat, |_, _, cx| cx.notify()),
+                    cx.subscribe(&chat, |this, _, event: &ChatEvent, _| {
+                        let ChatEvent::Publish { payload, topic } = event;
+                        if let Some(session) =
+                            this.room.as_ref().and_then(|room| room.session.as_ref())
+                        {
+                            session.publish(payload.clone(), topic.clone());
                         }
-                        let delivered = target
-                            .update(cx, |chat, cx| {
-                                chat.on_data(&packet.payload, packet.from.as_deref(), cx)
-                            })
-                            .is_ok();
-                        if !delivered {
-                            break;
-                        }
-                    }
-                }));
+                    }),
+                ];
+                room.chat = Some(chat);
             }
-            room.chat = Some(chat);
         }
         room.sliders
             .retain(|identity, _| snapshot.members.iter().any(|m| &m.identity == identity));
@@ -709,6 +798,50 @@ impl Render for Peep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn snapshot(link: Link, people: &[(&str, bool)]) -> Snapshot {
+        let member = |(name, screen): &(&str, bool)| Member {
+            identity: name.to_string(),
+            name: name.to_string(),
+            me: *name == "Davi",
+            mic: true,
+            camera: false,
+            screen: *screen,
+            speaking: false,
+            level: 0.,
+            volume: 1.,
+        };
+        Snapshot {
+            link,
+            members: people.iter().map(member).collect(),
+            muted: false,
+            deafened: false,
+            mic_error: None,
+            output_error: None,
+        }
+    }
+
+    #[test]
+    fn room_events_come_from_comparing_two_snapshots() {
+        let connecting = snapshot(Link::Connecting, &[]);
+        let arrived = snapshot(Link::Connected, &[("Davi", false), ("Ana", false)]);
+        // Quem já estava na sala quando entrei não "entra": só eu entro.
+        assert_eq!(events(None, &connecting), []);
+        assert_eq!(events(Some(&connecting), &arrived), [Event::Entered]);
+        let later = snapshot(
+            Link::Connected,
+            &[("Davi", false), ("Ana", true), ("Léo", false)],
+        );
+        assert_eq!(
+            events(Some(&arrived), &later),
+            [Event::Shared("Ana".into()), Event::Joined("Léo".into())]
+        );
+        let after = snapshot(Link::Connected, &[("Davi", false), ("Léo", false)]);
+        assert_eq!(events(Some(&later), &after), [Event::Left("Ana".into())]);
+        // Reconectando a lista não muda: nada toca.
+        let reconnecting = snapshot(Link::Reconnecting, &[("Davi", false), ("Léo", false)]);
+        assert_eq!(events(Some(&after), &reconnecting), []);
+    }
 
     #[test]
     fn sidebar_is_a_rail_when_collapsed_or_in_a_narrow_window() {
