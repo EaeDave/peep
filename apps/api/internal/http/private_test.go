@@ -41,15 +41,15 @@ func TestPrivateRoom(t *testing.T) {
 	h := s.Handler()
 
 	w := request(h, "POST", "/rooms", "inv", `{"name":"Rafa","private":true}`)
-	var created struct{ Code, Link string }
+	var created struct{ Code, Link, Guest string }
 	json.Unmarshal(w.Body.Bytes(), &created)
-	if w.Code != http.StatusCreated || created.Code == "" || !regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`).MatchString(created.Link) {
+	if w.Code != http.StatusCreated || created.Code == "" || created.Guest == "" || !regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`).MatchString(created.Link) {
 		t.Fatalf("create private: %d %s", w.Code, w.Body)
 	}
 	if len(discord) != 0 {
 		t.Fatalf("private room announced: %v", discord)
 	}
-	if w := request(h, "POST", "/rooms", "inv", `{"name":"Rafa"}`); w.Code != http.StatusCreated || strings.Contains(w.Body.String(), "link") || len(discord) != 1 {
+	if w := request(h, "POST", "/rooms", "inv", `{"name":"Rafa"}`); w.Code != http.StatusCreated || strings.Contains(w.Body.String(), "link") || strings.Contains(w.Body.String(), "guest") || len(discord) != 1 {
 		t.Fatalf("open room: %d %s %v", w.Code, w.Body, discord)
 	}
 	if meta := parseMeta(lk.meta[created.Code]); !meta.Private {
@@ -107,6 +107,26 @@ func TestPrivateRoom(t *testing.T) {
 			t.Errorf("guest %s %s: %d, want 401", no.method, no.path, w.Code)
 		}
 	}
+	// Private from key holders too: the server key finds no such room.
+	keyOff := []struct{ method, path, body string }{
+		{"POST", room + "/join", `{"name":"Rafa"}`},
+		{"GET", room, ""},
+		{"POST", room + "/stats", `{}`},
+		{"GET", room + "/messages", ""},
+		{"POST", room + "/messages", `{"name":"Rafa","identity":"rafa-1","text":"oi"}`},
+		{"POST", room + "/files?name=a.mp4", "0123"},
+		{"POST", room + "/preview?identity=rafa-1", ""},
+		{"GET", room + "/preview/rafa-1", ""},
+		{"POST", room + "/link", ""},
+	}
+	for _, no := range keyOff {
+		if w := request(h, no.method, no.path, "inv", no.body); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "room not found") {
+			t.Errorf("server key %s %s: %d %s, want 404", no.method, no.path, w.Code, w.Body)
+		}
+	}
+	if w := request(h, "GET", room, created.Guest, ""); w.Code != http.StatusOK {
+		t.Errorf("creator's guest bearer: %d", w.Code)
+	}
 	forged := strings.Replace(guest, created.Code, "OPN-ROM", 1)
 	if w := request(h, "GET", "/rooms/OPN-ROM", forged, ""); w.Code != http.StatusUnauthorized {
 		t.Errorf("guest bearer edited to another room: %d", w.Code)
@@ -127,8 +147,8 @@ func TestPrivateRoom(t *testing.T) {
 		t.Errorf("rotate an open room: %d", w.Code)
 	}
 
-	// Rotate (the guest may): the old link dies at once, the new one works.
-	w = request(h, "POST", room+"/link", guest, "")
+	// Rotate (the creator, by its guest bearer): the old link dies at once, the new one works.
+	w = request(h, "POST", room+"/link", created.Guest, "")
 	var rotated struct{ Link string }
 	json.Unmarshal(w.Body.Bytes(), &rotated)
 	if w.Code != http.StatusOK || rotated.Link == "" || rotated.Link == created.Link {
@@ -146,6 +166,9 @@ func TestPrivateRoom(t *testing.T) {
 
 	// API restart: a fresh process over the same LiveKit keeps link and bearer.
 	h2 := New(cfg, newStore(t), slk, chats).Handler()
+	if w := request(h2, "GET", room, "inv", ""); w.Code != http.StatusNotFound {
+		t.Errorf("server key after restart: %d, want 404", w.Code)
+	}
 	if w := request(h2, "GET", room, guest, ""); w.Code != http.StatusOK {
 		t.Errorf("guest bearer after restart: %d", w.Code)
 	}
