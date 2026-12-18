@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Push novo no mesmo PR cancela o build anterior: são uns 15 minutos de Windows cada.
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     runs-on: windows-latest
