@@ -40,8 +40,8 @@ use livekit::webrtc::prelude::{
 };
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use room::{
-    Feed, Join, Link, Lost, Member, MicSource, Options, Quality, Render, Session, Share, Snapshot,
-    Source, Watch,
+    CameraPreview, Feed, Join, Link, Lost, Member, MicSource, Options, Quality, Render, Session,
+    Share, Snapshot, Source, Watch,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -368,8 +368,8 @@ async fn rate(watch: &Watch) -> f64 {
 }
 
 /// A Ana transmite a tela de teste pelo motor e a Bia assiste: resolução e fps seguem a escolha,
-/// a troca no meio não tira a Bia do palco, e parar some com a tela. A câmera de verdade só com
-/// `PEEP_ECO_CAMERA=1`, para não acender a câmera de quem roda o teste sem querer.
+/// a troca no meio não tira a Bia do palco, e parar some com a tela. A câmera é a de teste; a de
+/// verdade só com `PEEP_ECO_CAMERA=1`, para não acender a câmera de quem roda o teste sem querer.
 async fn share(
     checks: &mut Checks,
     ana: &Session,
@@ -440,22 +440,45 @@ async fn share(
     let off = ana_state.borrow().sharing.is_none();
     checks.check("parar tira a tela da sala", gone && off, "sem tela");
 
-    if std::env::var_os("PEEP_ECO_CAMERA").is_none() {
-        println!("pulado câmera de verdade: rode com PEEP_ECO_CAMERA=1");
-        return;
-    }
+    // Sem `PEEP_ECO_CAMERA` a Ana usa a câmera de teste: nenhuma câmera de verdade acende.
+    let real = std::env::var_os("PEEP_ECO_CAMERA").is_some();
+    let lens = (!real).then(|| "teste".to_owned());
+    ana.choose_camera(lens.clone());
     ana.set_camera(true);
     let seen = until(state, |s| named(s, "Ana").is_some_and(|ana| ana.camera)).await;
     let camera = bia.watch(&ana_id, Feed::Camera);
     let size = frame(&camera, |_, _| true).await;
     checks.check(
-        "a câmera da Ana chega",
+        if real {
+            "a câmera de verdade da Ana chega"
+        } else {
+            "a câmera (de teste) da Ana chega"
+        },
         seen && size.is_some(),
         format!("{size:?}"),
     );
+    ana.choose_camera(lens);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let fps = rate(&camera).await;
+    checks.check(
+        "trocar a câmera ligada segue na mesma transmissão",
+        fps >= 10.0 && named(&state.borrow(), "Ana").is_some_and(|ana| ana.camera),
+        format!("{fps:.1} fps"),
+    );
+    drop(camera);
     ana.set_camera(false);
     let off = until(state, |s| named(s, "Ana").is_some_and(|ana| !ana.camera)).await;
     checks.check("desligar a câmera tira da sala", off, "sem câmera");
+
+    // A prévia das Configurações: a câmera aberta sem sala, só para a janela.
+    let preview = CameraPreview::open(Some("teste"));
+    let picture = tokio::time::timeout(LIMIT, preview.next()).await.ok();
+    let size = picture.as_ref().map(|p| (p.width, p.height));
+    checks.check(
+        "a prévia abre a câmera (de teste) fora da sala",
+        size == Some((1280, 720)) && preview.failed().is_none(),
+        format!("{size:?}"),
+    );
 }
 
 /// O Edu pede a tela no instante em que a sala conecta, enquanto o microfone ainda publica: o
@@ -471,6 +494,7 @@ async fn share_on_arrival(
         mic: MicSource::Tone(550.0),
         output: None,
         denoise: false,
+        camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };
@@ -733,6 +757,7 @@ async fn echo(checks: &mut Checks) -> Result<()> {
         mic: MicSource::Tone(hz),
         output: None,
         denoise: false,
+        camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };
@@ -1052,6 +1077,7 @@ async fn alone(checks: &mut Checks) -> Result<()> {
         mic: MicSource::Device(None),
         output: None,
         denoise: false,
+        camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };
@@ -1100,6 +1126,7 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
             mic: MicSource::Tone(330.0 + 110.0 * turn as f32),
             output: None,
             denoise: false,
+            camera: None,
             volumes: HashMap::new(),
             stream_volumes: HashMap::new(),
         };
@@ -1126,6 +1153,7 @@ async fn hear(code: &str) -> Result<()> {
         mic: MicSource::Tone(880.0),
         output: None,
         denoise: false,
+        camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };

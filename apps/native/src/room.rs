@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[allow(unused_imports)] // só a janela usa
+pub use self::camera::{CameraPreview, cameras};
+#[allow(unused_imports)] // só a janela usa
 pub use self::device::Choice;
 
 use futures::StreamExt as _;
@@ -82,6 +84,8 @@ pub struct Options {
     pub output: Option<String>,
     /// Supressão de ruído "Leve" no microfone.
     pub denoise: bool,
+    /// A câmera, pelo id que `cameras` devolve; `None` é a primeira do sistema.
+    pub camera: Option<String>,
     /// Volumes salvos, pelo nome da pessoa: valem desde o primeiro som de quem entra, antes de a
     /// janela ter a chance de mandar `set_volume`.
     pub volumes: HashMap<String, f32>,
@@ -180,6 +184,7 @@ enum Command {
     Repick,
     StopShare,
     Camera(bool),
+    ChooseCamera(Option<String>),
     Publish(Vec<u8>, Option<String>),
     Mic(Option<String>),
     Output(Option<String>),
@@ -356,6 +361,11 @@ impl Session {
         self.commands.send(Command::Camera(on)).ok();
     }
 
+    /// Troca a câmera (`None` é a primeira do sistema). Ligada, segue ligada com a nova.
+    pub fn choose_camera(&self, id: Option<String>) {
+        self.commands.send(Command::ChooseCamera(id)).ok();
+    }
+
     /// Começa a baixar a tela (com o som dela) ou a câmera de `identity`. Só o que alguém assiste
     /// é baixado: soltar o `Watch` cancela.
     pub fn watch(&self, identity: &str, feed: Feed) -> Watch {
@@ -490,6 +500,8 @@ struct Engine {
     live: bool,
     microphone: Option<cpal::Stream>,
     speaker: Option<Box<dyn Send>>,
+    /// A câmera escolhida, aberta quando a pessoa liga.
+    camera: Option<String>,
 }
 
 impl Engine {
@@ -519,6 +531,7 @@ impl Engine {
             preview: Preview::default(),
             mic: options.mic,
             output: options.output,
+            camera: options.camera,
             play,
             faults,
             live: false,
@@ -670,6 +683,11 @@ impl Engine {
             }
             Command::Denoise(on) => {
                 self.audio.set_denoise(on);
+                return;
+            }
+            // Antes de conectar não há câmera ligada: vale quando ligar.
+            Command::ChooseCamera(id) => {
+                self.camera = id;
                 return;
             }
             // Na sala, `live` manda antes de chegar aqui.
@@ -917,6 +935,7 @@ impl Engine {
             Command::Repick => self.repick(media),
             Command::StopShare => self.stop_share(room).await,
             Command::Camera(on) => self.set_camera(room, on, media).await,
+            Command::ChooseCamera(id) => self.choose_camera(id, media),
             command => {
                 self.apply(command);
                 self.reconcile(room);

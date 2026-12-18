@@ -70,6 +70,8 @@ pub struct Config {
     /// O microfone e a saída de som pelo id do dispositivo; `None` é o padrão do sistema.
     pub mic: Option<String>,
     pub output: Option<String>,
+    /// A câmera pelo id; `None` é a primeira do sistema.
+    pub camera: Option<String>,
     pub noise: Noise,
     /// Os sons da sala (entrar, sair, compartilhar).
     pub sounds: bool,
@@ -112,6 +114,7 @@ impl Default for Config {
             screen_share: ScreenChoice::default(),
             mic: None,
             output: None,
+            camera: None,
             noise: Noise::default(),
             sounds: true,
             notifications: true,

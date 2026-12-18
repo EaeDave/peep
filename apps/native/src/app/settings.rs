@@ -1,5 +1,6 @@
 //! Configurações: página por cima da janela, com voz e vídeo, notificações, servidores e atalhos.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -13,16 +14,18 @@ use gpui_kit::component::{
     StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
+    AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, ObjectFit,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
+    StyledImage as _, Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
+    relative, rgb,
 };
 
+use super::video::Frames;
 use super::{CloseSettings, Peep, SETTINGS_CONTEXT};
 use crate::api;
 use crate::config::{Noise, normalize_url, sends_key_in_clear};
 use crate::platform::{self, autostart};
-use crate::room::{self, MicTest};
+use crate::room::{self, CameraPreview, Feed, MicTest};
 use crate::theme;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +94,32 @@ fn devices(input: bool, saved: &Option<String>) -> (Vec<Device>, IndexPath) {
     (list, IndexPath::new(row))
 }
 
+/// As câmeras do sistema e qual está escolhida: a salva, ou a primeira se ela sumiu. Sem câmera
+/// nenhuma, a lista fica vazia.
+fn cameras(saved: &Option<String>) -> (Vec<Device>, Option<IndexPath>) {
+    let list: Vec<_> = room::cameras()
+        .into_iter()
+        .map(|choice| Device {
+            id: Some(choice.id),
+            name: choice.name.into(),
+        })
+        .collect();
+    let row = list
+        .iter()
+        .position(|camera| &camera.id == saved)
+        .unwrap_or(0);
+    let row = (!list.is_empty()).then(|| IndexPath::new(row));
+    (list, row)
+}
+
+/// A câmera aberta só para a prévia, e os quadros dela a caminho da tela.
+struct Preview {
+    id: String,
+    camera: Rc<CameraPreview>,
+    frames: Frames,
+    _feed: Task<()>,
+}
+
 /// Os atalhos que o app tem de verdade (`main.rs` e o campo do chat).
 const SHORTCUTS: [(&str, &str); 5] = [
     ("Ctrl B", "Recolher ou abrir a lateral"),
@@ -106,6 +135,10 @@ pub struct Settings {
     pub focus: FocusHandle,
     mic: Entity<Devices>,
     output: Entity<Devices>,
+    camera: Entity<Devices>,
+    /// A câmera escolhida aberta para a prévia: com Voz e vídeo na tela e a câmera desligada na
+    /// sala (ligada, a prévia é o meu próprio vídeo).
+    preview: Option<Preview>,
     address: Entity<InputState>,
     key: Entity<InputState>,
     error: Option<&'static str>,
@@ -135,6 +168,8 @@ impl Peep {
             };
         let mic = select(true, &self.config.mic, window, cx);
         let output = select(false, &self.config.output, window, cx);
+        let (list, row) = cameras(&self.config.camera);
+        let camera = cx.new(|cx| SelectState::new(list, row, window, cx));
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("peep.exemplo.com"));
         let key = cx.new(|cx| {
             InputState::new(window, cx)
@@ -175,16 +210,33 @@ impl Peep {
                 }
                 this.save_soon(cx);
             }),
+            cx.subscribe_in(
+                &camera,
+                window,
+                |this, _, event: &SelectEvent<Vec<Device>>, window, cx| {
+                    let SelectEvent::Confirm(Some(id)) = event else {
+                        return;
+                    };
+                    this.config.camera = id.clone();
+                    if let Some(session) = this.session() {
+                        session.choose_camera(id.clone());
+                    }
+                    // A prévia reabre com a câmera nova.
+                    this.sync_test(window, cx);
+                    this.save_soon(cx);
+                    cx.notify();
+                },
+            ),
             cx.subscribe_in(&address, window, on_enter),
             cx.subscribe_in(&key, window, on_enter),
         ];
-        let tick = cx.spawn(async move |this, cx| {
+        let tick = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
-                let alive = this.update(cx, |this, cx| {
-                    if this.sync_test() {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    if this.sync_test(window, cx) {
                         cx.notify();
                     }
                 });
@@ -200,6 +252,8 @@ impl Peep {
             focus,
             mic,
             output,
+            camera,
+            preview: None,
             address,
             key,
             error: None,
@@ -212,7 +266,9 @@ impl Peep {
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings = None;
+        if let Some(preview) = self.settings.take().and_then(|settings| settings.preview) {
+            preview.frames.release(window);
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -222,10 +278,12 @@ impl Peep {
     }
 
     /// Abre o teste do microfone com Voz e vídeo na tela e fora da sala; fecha nos outros casos.
-    /// Numa sala o nível vem do motor, sem abrir outra captura. Devolve se a seção precisa ser
+    /// Numa sala o nível vem do motor, sem abrir outra captura. A prévia da câmera abre do mesmo
+    /// jeito, mas também numa sala com a câmera desligada. Devolve se a seção precisa ser
     /// redesenhada.
-    fn sync_test(&mut self) -> bool {
+    fn sync_test(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let in_room = self.room.is_some();
+        let camera_on = self.my_camera().is_some();
         let Some(settings) = &mut self.settings else {
             return false;
         };
@@ -235,7 +293,34 @@ impl Peep {
         } else if settings.test.is_none() {
             settings.test = Some(MicTest::open(self.config.mic.as_deref()));
         }
+        let wanted = settings
+            .camera
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .flatten()
+            .filter(|_| voice && !camera_on);
+        if settings.preview.as_ref().map(|preview| &preview.id) != wanted.as_ref() {
+            if let Some(old) = settings.preview.take() {
+                old.frames.release(window);
+            }
+            settings.preview = wanted.map(|id| preview(id, cx));
+        }
         voice
+    }
+
+    /// Passa à prévia o quadro mais novo, antes de desenhar.
+    pub(super) fn present_preview(&mut self, window: &mut Window) {
+        if let Some(preview) = self.settings.as_mut().and_then(|s| s.preview.as_mut()) {
+            preview.frames.present(window);
+        }
+    }
+
+    /// A minha identidade na sala, com a câmera ligada.
+    fn my_camera(&self) -> Option<String> {
+        let snapshot = self.room.as_ref()?.snapshot.as_ref()?;
+        let me = snapshot.members.iter().find(|member| member.me)?;
+        (snapshot.camera && me.camera).then(|| me.identity.clone())
     }
 
     fn set_noise(&mut self, noise: Noise, cx: &mut Context<Self>) {
@@ -541,6 +626,63 @@ impl Peep {
                         .child(noise("ruido-desligado", "Desligada", Noise::Off)),
                 ),
             )
+            .child(self.camera_row(settings, cx))
+    }
+
+    /// A câmera escolhida e a prévia dela ao lado. Ligada na sala, a prévia é o meu vídeo.
+    fn camera_row(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let none = settings.camera.read(cx).selected_value().is_none();
+        let own = self
+            .my_camera()
+            .and_then(|me| self.video(&me, Feed::Camera))
+            .and_then(|video| video.image());
+        let preview = settings.preview.as_ref();
+        let image = own.or_else(|| preview.and_then(|preview| preview.frames.image()));
+        let failed = preview.and_then(|preview| preview.camera.failed());
+        let caption = match (&failed, none) {
+            (Some(why), _) => SharedString::from(why.clone()),
+            (None, true) => "Nenhuma câmera encontrada".into(),
+            (None, false) => "Prévia".into(),
+        };
+        field("Câmera", muted(cx)).child(
+            h_flex()
+                .gap(px(40.))
+                .items_start()
+                .child(
+                    div().flex_1().child(
+                        Select::new(&settings.camera)
+                            .large()
+                            .menu_width(px(360.))
+                            .placeholder("Nenhuma câmera")
+                            .disabled(none),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(236.))
+                        .relative()
+                        .overflow_hidden()
+                        .rounded(theme.radius_lg)
+                        .bg(rgb(theme::SURFACE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(15.))
+                        .text_color(theme.muted_foreground)
+                        .map(|frame| match image {
+                            Some(image) => frame.child(
+                                img(image)
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover),
+                            ),
+                            None => frame.child(caption),
+                        }),
+                ),
+        )
     }
 
     fn notifications(&self, cx: &mut Context<Self>) -> Div {
@@ -682,6 +824,32 @@ impl Peep {
                         )
                     }),
             )
+    }
+}
+
+/// Abre a câmera `id` para a prévia, com uma tarefa que leva cada quadro à janela.
+fn preview(id: String, cx: &mut Context<Peep>) -> Preview {
+    let camera = Rc::new(CameraPreview::open(Some(&id)));
+    let frames = camera.clone();
+    let feed = cx.spawn(async move |this, cx| {
+        loop {
+            let picture = frames.next().await;
+            let alive = this.update(cx, |this, cx| {
+                let preview = this.settings.as_mut().and_then(|s| s.preview.as_mut());
+                if preview.is_some_and(|preview| preview.frames.push(picture).is_some()) {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        }
+    });
+    Preview {
+        id,
+        camera,
+        frames: Frames::default(),
+        _feed: feed,
     }
 }
 

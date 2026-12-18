@@ -1,4 +1,5 @@
-//! A câmera de quem está na sala: captura a padrão do sistema numa thread e entrega em 720p.
+//! A câmera de quem está na sala: captura a escolhida numa thread e entrega em 720p. Também abre
+//! sozinha, sem sala, para a prévia das Configurações.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -11,31 +12,104 @@ use livekit::webrtc::prelude::{
 use livekit::webrtc::video_frame::native::VideoFrameBufferExt as _;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use nokhwa::pixel_format::RgbAFormat;
-use nokhwa::utils::{CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType};
+use nokhwa::utils::{
+    ApiBackend, CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType,
+};
 
-use super::share::Quality;
+use super::device::Choice;
+use super::share::{Pace, Quality};
 use super::video::{Picture, Slot};
 
 /// Onde a janela vê a própria câmera, quando está mostrando.
 pub(crate) type Preview = Arc<Mutex<Option<Arc<Slot>>>>;
+
+/// A câmera de teste: um degradê que anda, no lugar de uma câmera de verdade. Só aparece na
+/// lista com `PEEP_CAMERA_TESTE=1`, para conferir a prévia e a troca sem acender câmera nenhuma.
+const TEST: &str = "teste";
+
+/// Qual câmera abrir, pelo id que `cameras` devolve. `None` é a primeira do sistema.
+enum Lens {
+    Device(CameraIndex),
+    Test,
+}
+
+impl Lens {
+    fn of(id: Option<&str>) -> Self {
+        match id {
+            Some(TEST) => Self::Test,
+            Some(id) => Self::Device(
+                id.parse()
+                    .map_or_else(|_| CameraIndex::String(id.to_owned()), CameraIndex::Index),
+            ),
+            None => Self::Device(CameraIndex::Index(0)),
+        }
+    }
+}
+
+/// As câmeras do sistema para escolher. Só lista: nenhuma é aberta (no Linux, os nomes vêm de
+/// `/dev` e `/sys`).
+#[allow(dead_code)] // só a janela usa
+pub fn cameras() -> Vec<Choice> {
+    let mut found: Vec<Choice> = nokhwa::query(ApiBackend::Auto)
+        .unwrap_or_else(|error| {
+            log::warn!("lista de câmeras: {error}");
+            Vec::new()
+        })
+        .into_iter()
+        .filter(|info| captures(info.index()))
+        .map(|info| Choice {
+            id: info.index().as_string(),
+            name: info.human_name(),
+        })
+        .collect();
+    if std::env::var_os("PEEP_CAMERA_TESTE").is_some() {
+        found.push(Choice {
+            id: TEST.to_owned(),
+            name: "Câmera de teste".to_owned(),
+        });
+    }
+    found
+}
+
+/// No Linux cada webcam tem um segundo nó só de metadados, que não dá imagem: o de captura é o
+/// de índice 0 no `/sys`.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // só a janela usa
+fn captures(index: &CameraIndex) -> bool {
+    let Ok(number) = index.as_index() else {
+        return true;
+    };
+    std::fs::read_to_string(format!("/sys/class/video4linux/video{number}/index"))
+        .map_or(true, |index| index.trim() == "0")
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)] // só a janela usa
+fn captures(_: &CameraIndex) -> bool {
+    true
+}
 
 pub(crate) struct Camera {
     stop: Arc<AtomicBool>,
 }
 
 impl Camera {
-    /// `failed` é chamado (na thread da câmera) quando ela não abre ou para sozinha.
+    /// Abre a câmera `id` (`None` é a primeira do sistema). Cada quadro vai para `video`, se
+    /// houver, e para a prévia, quando ela mostra. `failed` é chamado (na thread da câmera)
+    /// quando ela não abre ou para sozinha.
     pub fn start(
-        video: NativeVideoSource,
+        id: Option<&str>,
+        video: Option<NativeVideoSource>,
         preview: Preview,
         failed: impl FnOnce(String) + Send + 'static,
     ) -> Self {
+        let lens = Lens::of(id);
         let stop = Arc::new(AtomicBool::new(false));
         let inner = stop.clone();
         std::thread::Builder::new()
             .name("camera".into())
             .spawn(move || {
-                if let Err(why) = capture(&video, &preview, &inner) {
+                if let Err(why) = capture(lens, video.as_ref(), &preview, &inner) {
                     failed(why.to_owned());
                 }
             })
@@ -52,16 +126,131 @@ impl Drop for Camera {
     }
 }
 
+/// A câmera aberta só para a prévia, fora da sala. Solta, fecha.
+pub struct CameraPreview {
+    slot: Arc<Slot>,
+    failed: Arc<Mutex<Option<String>>>,
+    _camera: Camera,
+}
+
+impl CameraPreview {
+    pub fn open(id: Option<&str>) -> Self {
+        let slot = Arc::new(Slot::default());
+        let failed = Arc::new(Mutex::new(None));
+        let report = failed.clone();
+        let camera = Camera::start(
+            id,
+            None,
+            Arc::new(Mutex::new(Some(slot.clone()))),
+            move |why| *report.lock().unwrap() = Some(why),
+        );
+        Self {
+            slot,
+            failed,
+            _camera: camera,
+        }
+    }
+
+    /// O quadro mais novo, assim que houver um que ainda não foi pego.
+    pub async fn next(&self) -> Picture {
+        self.slot.take().await
+    }
+
+    /// Por que a câmera não abriu ou parou, em palavras de quem usa.
+    pub fn failed(&self) -> Option<String> {
+        self.failed.lock().unwrap().clone()
+    }
+}
+
+/// O próximo quadro em I420; `None` para um quadro corrompido, que só se perde.
+type Next<'a> = Box<dyn FnMut() -> Result<Option<I420Buffer>, &'static str> + 'a>;
+
 fn capture(
-    video: &NativeVideoSource,
+    lens: Lens,
+    video: Option<&NativeVideoSource>,
     preview: &Preview,
     stop: &AtomicBool,
 ) -> Result<(), &'static str> {
+    let start = Instant::now();
+    let mut next: Next = match lens {
+        Lens::Test => {
+            let mut pace = Pace::new();
+            Box::new(move || {
+                pace.wait(30);
+                Ok(Some(pattern(start)))
+            })
+        }
+        Lens::Device(index) => device(index)?,
+    };
+    let mut shown = 0u64;
+    while !stop.load(Relaxed) {
+        let Some(mut full) = next()? else {
+            continue;
+        };
+        let (width, height) = (full.width(), full.height());
+        let (fit_width, fit_height) = Quality {
+            height: 720,
+            fps: 30,
+        }
+        .fit((width, height));
+        let buffer = if (fit_width, fit_height) == (width, height) {
+            full
+        } else {
+            full.scale(fit_width as i32, fit_height as i32)
+        };
+        if let Some(slot) = preview.lock().unwrap().clone() {
+            shown += 1;
+            // Metade dos quadros basta para a própria imagem.
+            if shown.is_multiple_of(2) {
+                let (width, height) = (buffer.width(), buffer.height());
+                let mut bgra = vec![0; (width * height * 4) as usize];
+                buffer.to_argb(
+                    VideoFormatType::ARGB,
+                    &mut bgra,
+                    width * 4,
+                    width as i32,
+                    height as i32,
+                );
+                slot.put(Picture {
+                    width,
+                    height,
+                    bgra,
+                });
+            }
+        }
+        if let Some(video) = video {
+            video.capture_frame(&VideoFrame {
+                rotation: VideoRotation::VideoRotation0,
+                timestamp_us: start.elapsed().as_micros() as i64,
+                frame_metadata: None,
+                buffer,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Um degradê em 1280 × 720 que desce com o tempo.
+fn pattern(start: Instant) -> I420Buffer {
+    let mut buffer = I420Buffer::new(1280, 720);
+    let shift = (start.elapsed().as_millis() / 8) as usize;
+    let (stride, _, _) = buffer.strides();
+    let (y, u, v) = buffer.data_mut();
+    for (row, line) in y.chunks_mut(stride as usize).enumerate() {
+        line.fill(((row + shift) % 256) as u8);
+    }
+    u.fill(160);
+    v.fill(100);
+    buffer
+}
+
+/// Abre a câmera de verdade e devolve como ler os quadros dela.
+fn device(index: CameraIndex) -> Result<Next<'static>, &'static str> {
     const CLOSED: &str = "Não deu para abrir a câmera.";
     // 720p a 30 fps em MJPEG, ou o mais perto disso: em YUYV quase toda webcam USB cai para 10 fps.
     let wanted = CameraFormat::new_from(1280, 720, FrameFormat::MJPEG, 30);
     let format = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
-    let mut camera = nokhwa::Camera::new(CameraIndex::Index(0), format).map_err(|error| {
+    let mut camera = nokhwa::Camera::new(index, format).map_err(|error| {
         log::warn!("câmera: {error}");
         CLOSED
     })?;
@@ -69,11 +258,9 @@ fn capture(
         log::warn!("câmera: {error}");
         CLOSED
     })?;
-    let start = Instant::now();
-    let mut shown = 0u64;
     // Quadros seguidos que não vieram ou não abriram: um engasgo passa, uma câmera muda não.
     let mut failures = 0;
-    while !stop.load(Relaxed) {
+    Ok(Box::new(move || {
         if failures >= 30 {
             return Err("A câmera parou de responder.");
         }
@@ -83,7 +270,7 @@ fn capture(
                 log::warn!("câmera: {error}");
                 failures += 1;
                 std::thread::sleep(Duration::from_millis(30));
-                continue;
+                return Ok(None);
             }
         };
         let rgba = match buffer.source_frame_format() {
@@ -97,7 +284,7 @@ fn capture(
         // Um quadro corrompido no meio da transmissão só se perde.
         let Some(rgba) = rgba else {
             failures += 1;
-            continue;
+            return Ok(None);
         };
         failures = 0;
         let (width, height) = rgba.dimensions();
@@ -117,42 +304,28 @@ fn capture(
             width as i32,
             height as i32,
         );
-        let (fit_width, fit_height) = Quality {
-            height: 720,
-            fps: 30,
-        }
-        .fit((width, height));
-        let buffer = if (fit_width, fit_height) == (width, height) {
-            full
-        } else {
-            full.scale(fit_width as i32, fit_height as i32)
-        };
-        if let Some(slot) = preview.lock().unwrap().clone() {
-            shown += 1;
-            // Metade dos quadros basta para a própria imagem no bloco.
-            if shown.is_multiple_of(2) {
-                let (width, height) = (buffer.width(), buffer.height());
-                let mut bgra = vec![0; (width * height * 4) as usize];
-                buffer.to_argb(
-                    VideoFormatType::ARGB,
-                    &mut bgra,
-                    width * 4,
-                    width as i32,
-                    height as i32,
-                );
-                slot.put(Picture {
-                    width,
-                    height,
-                    bgra,
-                });
-            }
-        }
-        video.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us: start.elapsed().as_micros() as i64,
-            frame_metadata: None,
-            buffer,
-        });
+        Ok(Some(full))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_ids_pick_a_device_the_first_one_or_the_test_pattern() {
+        assert!(matches!(
+            Lens::of(None),
+            Lens::Device(CameraIndex::Index(0))
+        ));
+        assert!(matches!(
+            Lens::of(Some("2")),
+            Lens::Device(CameraIndex::Index(2))
+        ));
+        assert!(matches!(Lens::of(Some(TEST)), Lens::Test));
+        assert!(matches!(
+            Lens::of(Some("{guid}")),
+            Lens::Device(CameraIndex::String(_))
+        ));
     }
-    Ok(())
 }

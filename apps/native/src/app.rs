@@ -330,7 +330,7 @@ impl Peep {
                 }
             }
         }
-        // Os campos das Configurações eram da janela antiga.
+        // Os campos das Configurações eram da janela antiga, e as texturas da prévia também.
         self.settings = None;
         let typed = self.code.read(cx).value();
         (self.code, self._code_events) = Self::code_input(window, cx);
@@ -527,6 +527,11 @@ impl Peep {
 
     /// Abre e solta vídeos conforme o que a sala mostra, e passa a cada um o quadro mais novo.
     fn sync_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A prévia das Configurações mostra a minha câmera ligada.
+        let preview = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.section == Section::Voice);
         let Some(room) = &mut self.room else {
             return;
         };
@@ -544,6 +549,13 @@ impl Peep {
             .filter(|member| strip && member.camera && (!member.me || room.watching.is_none()))
             .map(|member| (member.identity.clone(), Feed::Camera))
             .chain(room.watching.clone())
+            .chain(
+                snapshot
+                    .members
+                    .iter()
+                    .find(|member| preview && member.me && member.camera)
+                    .map(|me| (me.identity.clone(), Feed::Camera)),
+            )
             .collect();
         for (_, video) in room.videos.extract_if(|key, _| !wanted.contains(key)) {
             video.release(window);
@@ -631,6 +643,7 @@ impl Peep {
             mic: MicSource::Device(self.config.mic.clone()),
             output: self.config.output.clone(),
             denoise: self.config.noise != config::Noise::Off,
+            camera: self.config.camera.clone(),
             volumes: self.saved_volumes(false),
             stream_volumes: self.saved_volumes(true),
         }
@@ -1050,6 +1063,9 @@ impl Render for Peep {
                     .opacity(connecting.progress)
                     .child(connect.clone()),
             );
+        }
+        if self.settings.is_some() {
+            self.present_preview(window);
         }
         if let Some(settings) = &self.settings {
             return root.child(self.settings_page(settings, cx));

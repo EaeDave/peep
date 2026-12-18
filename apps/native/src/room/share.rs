@@ -214,14 +214,14 @@ impl Drop for Capture {
 
 /// Espera a hora do próximo quadro. Conta desde a última troca de fps, para o ritmo não acumular
 /// atraso.
-struct Pace {
+pub(super) struct Pace {
     since: Instant,
     fps: u32,
     count: u64,
 }
 
 impl Pace {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             since: Instant::now(),
             fps: 0,
@@ -229,7 +229,7 @@ impl Pace {
         }
     }
 
-    fn wait(&mut self, fps: u32) {
+    pub(super) fn wait(&mut self, fps: u32) {
         if fps != self.fps {
             *self = Self {
                 since: Instant::now(),
