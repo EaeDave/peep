@@ -1,5 +1,5 @@
-# Executável de teste do PEEP-17 para Windows (tela em 1080p a 60 fps no app nativo).
-# Roda só quando apps/native muda; o .exe sai como artefato do PR.
+# Build do app nativo para Windows. Roda só quando apps/native muda; os .exe saem como artefato
+# do PR (peep.exe é o app, peep-medir.exe a ferramenta de medição do PEEP-17).
 name: native-teste
 
 on:
@@ -8,6 +8,11 @@ on:
 
 permissions:
   contents: read
+
+# Push novo no mesmo PR cancela o build anterior: são uns 15 minutos de Windows cada.
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   windows:
@@ -27,5 +32,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: peep-native-windows
-          path: apps/native/target/release/peep-native.exe
+          path: |
+            apps/native/target/release/peep.exe
+            apps/native/target/release/peep-medir.exe
           if-no-files-found: error
