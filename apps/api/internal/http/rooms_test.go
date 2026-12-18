@@ -149,7 +149,10 @@ func TestFixedRoomLifecycle(t *testing.T) {
 	}
 	listedCodes := func() []string {
 		var got listed
-		json.Unmarshal(request(h, "GET", "/rooms", "inv", "").Body.Bytes(), &got)
+		w := request(h, "GET", "/rooms", "inv", "")
+		if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != http.StatusOK || err != nil {
+			t.Fatalf("list: %d %v", w.Code, err)
+		}
 		var codes []string
 		for _, r := range got.Rooms {
 			codes = append(codes, r.Code)

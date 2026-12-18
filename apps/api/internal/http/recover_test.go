@@ -26,10 +26,16 @@ type fakeLK struct {
 }
 
 func (f *fakeLK) ListParticipants(_ context.Context, req *livekit.ListParticipantsRequest) (*livekit.ListParticipantsResponse, error) {
+	if f.down {
+		return nil, errors.New("connection refused")
+	}
 	return &livekit.ListParticipantsResponse{Participants: f.people[req.Room]}, nil
 }
 
 func (f *fakeLK) DeleteRoom(_ context.Context, req *livekit.DeleteRoomRequest) (*livekit.DeleteRoomResponse, error) {
+	if f.down {
+		return nil, errors.New("connection refused")
+	}
 	f.deleted = append(f.deleted, req.Room)
 	delete(f.live, req.Room)
 	return &livekit.DeleteRoomResponse{}, nil

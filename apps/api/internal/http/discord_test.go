@@ -119,6 +119,13 @@ func TestDiscordLifecycle(t *testing.T) {
 	if len(chats.History(room)) != 0 || !store.IsFixed(room) {
 		t.Fatal("empty fixed room kept its chat or was removed")
 	}
+	// LiveKit retries deliveries: a late duplicate must not wipe the chat of the next call.
+	if _, err := chats.Post(room, "Rafa", "rafa-1", "de volta", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if c := send("end-fixed", "room_finished", true); c != 204 || len(chats.History(room)) != 1 {
+		t.Fatalf("duplicate room_finished wiped the new chat: %d", c)
+	}
 	// Secret-bearing transport errors must not escape to callers/logs.
 	cfg.DiscordWebhookURL = "http://127.0.0.1:1/secret-token"
 	s := New(cfg, store, nil, nil)
