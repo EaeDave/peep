@@ -281,7 +281,11 @@ fn capture(
     shared: &Arc<Shared>,
 ) -> Result<(), &'static str> {
     let kind = match source {
+        // O seletor do sistema (portal) só existe no Linux.
+        #[cfg(target_os = "linux")]
         Source::Portal => DesktopCaptureSourceType::Generic,
+        #[cfg(not(target_os = "linux"))]
+        Source::Portal => DesktopCaptureSourceType::Screen,
         Source::Screen(_) => DesktopCaptureSourceType::Screen,
         Source::Window(_) => DesktopCaptureSourceType::Window,
         Source::Test => {
