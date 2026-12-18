@@ -192,7 +192,7 @@ async fn session(a: Args, counters: Arc<Counters>, frames: watch::Sender<Frame>)
 
     let remote: Arc<Mutex<Option<RemoteVideoTrack>>> = Arc::default();
     tokio::spawn({
-        let (remote, counters) = (remote.clone(), counters.clone());
+        let (remote, counters, view) = (remote.clone(), counters.clone(), a.view);
         async move {
             while let Some(event) = events.recv().await {
                 match event {
@@ -202,7 +202,7 @@ async fn session(a: Args, counters: Arc<Counters>, frames: watch::Sender<Frame>)
                     } => {
                         // Só a primeira tela: o teste mede um vídeo de cada vez.
                         if remote.lock().unwrap().replace(track.clone()).is_none() {
-                            tokio::spawn(play(track, counters.clone(), frames.clone()));
+                            tokio::spawn(play(track, view, counters.clone(), frames.clone()));
                         }
                     }
                     RoomEvent::Disconnected { reason }
@@ -231,10 +231,19 @@ async fn session(a: Args, counters: Arc<Counters>, frames: watch::Sender<Frame>)
 }
 
 /// Converte cada quadro recebido para a imagem que o GPUI desenha. Só o mais novo fica na fila.
-async fn play(track: RemoteVideoTrack, counters: Arc<Counters>, frames: watch::Sender<Frame>) {
+/// Sem janela, só conta: a conversão não pode pesar na medição de quem só publica.
+async fn play(
+    track: RemoteVideoTrack,
+    view: bool,
+    counters: Arc<Counters>,
+    frames: watch::Sender<Frame>,
+) {
     let mut stream = NativeVideoStream::new(track.rtc_track());
     while let Some(frame) = stream.next().await {
         counters.received.fetch_add(1, Relaxed);
+        if !view {
+            continue;
+        }
         let (width, height) = (frame.buffer.width(), frame.buffer.height());
         let mut bgra = vec![0u8; (width * height * 4) as usize];
         // ARGB do libyuv é BGRA na memória, o formato que o RenderImage espera (igual ao Zed).
@@ -344,14 +353,17 @@ fn file(path: String, source: NativeVideoSource, fps: u32, counters: Arc<Counter
                 .and_then(|_| input.read_exact(&mut raw))
                 .unwrap_or_else(|e| fail(e));
         }
+        // Buffer novo a cada quadro: o encoder ainda pode estar lendo o anterior.
+        frame.buffer = I420Buffer::new(WIDTH, HEIGHT);
         let (sy, su, sv) = frame.buffer.strides();
         let (y, u, v) = frame.buffer.data_mut();
         copy(y, sy, &raw[..w * h], w);
         copy(u, su, &raw[w * h..w * h * 5 / 4], w / 2);
         copy(v, sv, &raw[w * h * 5 / 4..], w / 2);
         frame.timestamp_us = start.elapsed().as_micros() as i64;
-        source.capture_frame(&frame);
-        counters.captured.fetch_add(1, Relaxed);
+        if source.capture_frame(&frame) {
+            counters.captured.fetch_add(1, Relaxed);
+        }
         pace(start, n, fps);
     }
 }
@@ -408,8 +420,9 @@ fn screen(source: NativeVideoSource, fps: u32, counters: Arc<Counters>) {
             frame_metadata: None,
             buffer,
         };
-        source.capture_frame(&frame);
-        counters.captured.fetch_add(1, Relaxed);
+        if source.capture_frame(&frame) {
+            counters.captured.fetch_add(1, Relaxed);
+        }
     });
     let mut n = 0u64;
     loop {
@@ -611,17 +624,13 @@ async fn measure(
         );
     }
     if !seen.codec.is_empty() {
+        let drawn = match a.view {
+            true => format!(" | desenhado {:.1} fps (mínimo {min_drawn:.0})", avg[7]),
+            false => String::new(),
+        };
         println!(
-            "recebido: {}x{} {} | decode {:.1} fps, {:.1} ms por quadro, {} | chegou ao app {:.1} fps | desenhado {:.1} fps (mínimo {:.0})",
-            seen.size.0,
-            seen.size.1,
-            seen.codec,
-            avg[4],
-            avg[5],
-            seen.note,
-            avg[6],
-            avg[7],
-            min_drawn
+            "recebido: {}x{} {} | decode {:.1} fps, {:.1} ms por quadro, {} | chegou ao app {:.1} fps{drawn}",
+            seen.size.0, seen.size.1, seen.codec, avg[4], avg[5], seen.note, avg[6]
         );
     }
     println!(
