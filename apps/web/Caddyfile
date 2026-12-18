@@ -14,6 +14,7 @@
 	header @installers Content-Type "text/plain; charset=utf-8"
 	# /admin is admin.html; any other unknown path (old /join and /r/<code>
 	# links from the apps) gets the landing instead of a 404.
+	redir /admin/ /admin
 	try_files {path} {path}.html /index.html
 	file_server
 }
