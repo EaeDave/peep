@@ -11,7 +11,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _,
-    StyledExt as _, h_flex, v_flex,
+    StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, ObjectFit,
@@ -27,6 +27,7 @@ use crate::config::{Noise, normalize_url, sends_key_in_clear};
 use crate::platform::{self, autostart};
 use crate::room::{self, CameraPreview, Feed, MicTest};
 use crate::theme;
+use crate::update::{self, UpdateState};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Section {
@@ -34,14 +35,16 @@ pub enum Section {
     Notifications,
     Servers,
     Shortcuts,
+    Updates,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Voice,
         Self::Notifications,
         Self::Servers,
         Self::Shortcuts,
+        Self::Updates,
     ];
 
     fn title(self) -> &'static str {
@@ -50,6 +53,7 @@ impl Section {
             Self::Notifications => "Notificações",
             Self::Servers => "Servidores",
             Self::Shortcuts => "Atalhos",
+            Self::Updates => "Atualizações",
         }
     }
 }
@@ -467,6 +471,7 @@ impl Peep {
             Section::Notifications => self.notifications(cx),
             Section::Servers => self.servers(settings, cx),
             Section::Shortcuts => shortcuts(),
+            Section::Updates => self.updates(cx),
         };
         let theme = cx.theme();
         let (muted, line, sidebar) = (theme.muted_foreground, theme.sidebar_border, theme.sidebar);
@@ -779,6 +784,62 @@ impl Peep {
                         })),
                 )),
             )
+    }
+
+    fn updates(&self, cx: &mut Context<Self>) -> Div {
+        let muted = muted(cx);
+        let state = update::current();
+        let status: SharedString = match &state {
+            UpdateState::Idle => "Esta é a versão mais nova".into(),
+            UpdateState::Disabled => "Atualizada pelo instalador do sistema".into(),
+            UpdateState::Available(version) => format!("Peep {version} disponível").into(),
+            UpdateState::Downloading => "Baixando…".into(),
+            UpdateState::Ready => "Reabrindo…".into(),
+            UpdateState::Failed(error) => format!("A atualização falhou: {error}").into(),
+        };
+        let button = match &state {
+            UpdateState::Available(_) => Some("Instalar"),
+            UpdateState::Failed(_) => Some("Tentar de novo"),
+            UpdateState::Downloading | UpdateState::Ready => Some("Instalar"),
+            UpdateState::Idle | UpdateState::Disabled => None,
+        }
+        .map(|label| {
+            let busy = matches!(state, UpdateState::Downloading | UpdateState::Ready);
+            Button::new("instalar")
+                .primary()
+                .small()
+                .label(label)
+                .loading(busy)
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    // O app reabre ao atualizar, e isso derrubaria a sala.
+                    if this.room.is_some() {
+                        window.push_notification("Saia da sala para atualizar", cx);
+                    } else {
+                        update::install();
+                    }
+                }))
+        });
+        v_flex().gap_2().child(
+            h_flex()
+                .h(px(60.))
+                .px_4()
+                .gap_3()
+                .rounded(px(8.))
+                .bg(rgb(theme::SURFACE))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .child(concat!("Peep ", env!("CARGO_PKG_VERSION"))),
+                        )
+                        .child(div().truncate().text_color(muted).child(status)),
+                )
+                .children(button),
+        )
     }
 
     fn servers(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
