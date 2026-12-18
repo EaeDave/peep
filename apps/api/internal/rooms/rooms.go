@@ -274,15 +274,24 @@ func (s *Store) Delete(code string) {
 	delete(s.m, code)
 }
 
-// SetPrivate flags a registered code as a private room (never announced) and
-// records which LiveKit room and link generation its guests belong to.
-func (s *Store) SetPrivate(code string, lkCreated int64, gen int) {
+// SetPrivate registers code (if unknown, like Adopt) as a private room (never
+// announced) and records which LiveKit room and link generation its guests
+// belong to. For the same LiveKit room the generation only goes up: a stale
+// read racing a link change cannot bring revoked bearers back. Returns the
+// generation now recorded.
+func (s *Store) SetPrivate(code string, lkCreated int64, gen int, now time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e, ok := s.m[code]; ok {
-		e.private, e.lkCreated, e.gen = true, lkCreated, gen
-		s.m[code] = e
+	e, ok := s.m[code]
+	if !ok {
+		e = entry{createdAt: time.Unix(lkCreated, 0), lastSeen: now}
 	}
+	if !e.private || e.lkCreated != lkCreated || gen > e.gen {
+		e.gen = gen
+	}
+	e.private, e.lkCreated = true, lkCreated
+	s.m[code] = e
+	return e.gen
 }
 
 // PrivateState returns what SetPrivate recorded; false when code is not a private room.
