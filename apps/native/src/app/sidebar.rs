@@ -652,9 +652,13 @@ impl Peep {
             .w_full()
             .icon(Icon::new(IconName::Video))
             .label("Câmera")
-            .disabled(!ready)
+            .disabled(!ready || (!camera && !self.has_camera))
             .selected(camera)
-            .tooltip("Câmera (Ctrl+Shift+C)")
+            .tooltip(if camera || self.has_camera {
+                "Câmera (Ctrl+Shift+C)"
+            } else {
+                "Nenhuma câmera"
+            })
             .on_click(cx.listener(|this, _, window, _| this.toggle_camera(window)));
         v_flex()
             .flex_shrink_0()

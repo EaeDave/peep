@@ -372,6 +372,10 @@ impl Peep {
         else {
             return;
         };
+        // Sem câmera nenhuma o atalho não liga nada, como o botão apagado.
+        if on && !self.has_camera {
+            return;
+        }
         if on {
             self.hold_preview(window);
         }
