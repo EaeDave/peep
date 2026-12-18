@@ -133,7 +133,7 @@ impl Peep {
             .progress;
         let body = match room.snapshot.as_ref() {
             Some(snapshot) if snapshot.link != Link::Connecting => {
-                // shortcut: mostra só os 25 primeiros blocos; paginar quando uma sala passar disso.
+                // shortcut: mostra só as 25 primeiras pessoas; paginar quando uma sala passar disso.
                 let faces: Vec<Face> = snapshot.members.iter().map(Face::from).collect();
                 let screens = faces
                     .iter()
@@ -144,8 +144,9 @@ impl Peep {
                     .iter()
                     .cloned()
                     .map(Tile::Person)
-                    .chain(screens)
                     .take(25)
+                    // As telas ao vivo aparecem sempre, mesmo numa sala cheia.
+                    .chain(screens)
                     .collect();
                 let content = match &room.watching {
                     Some(key) => self
