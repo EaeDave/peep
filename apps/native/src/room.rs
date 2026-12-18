@@ -9,6 +9,8 @@ mod audio;
 mod camera;
 #[path = "room/device.rs"]
 mod device;
+#[path = "room/mirror.rs"]
+mod mirror;
 // Só a janela usa: o peep-eco inclui este arquivo e não tem painel.
 #[allow(dead_code)]
 #[path = "room/picker.rs"]
@@ -50,6 +52,8 @@ use tokio::time::MissedTickBehavior;
 
 use self::audio::{Audio, FRAME, Meter, RATE, Tone};
 use self::camera::Preview;
+pub use self::mirror::Still;
+use self::mirror::{Shown, Target};
 #[allow(unused_imports)]
 pub use self::picker::{Candidate, HEIGHTS, RATES, allowed, candidates, portal};
 use self::publish::{Media, Published};
@@ -64,7 +68,12 @@ use crate::api::RUNTIME;
 pub struct Join {
     pub url: String,
     pub token: String,
+    /// Para onde vai a miniatura da tela que eu transmitir; `None` não manda.
+    pub still: Option<Still>,
 }
+
+/// O atributo LiveKit em que cada um diz de quem é a tela que está assistindo.
+const WATCHING: &str = "assistindo";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MicSource {
@@ -121,6 +130,8 @@ pub struct Member {
     pub stream_volume: f32,
     /// Largura e altura da tela transmitida, quando quem transmite informa.
     pub screen_size: Option<(u32, u32)>,
+    /// De quem é a tela que esta pessoa está assistindo no palco.
+    pub watching: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +189,8 @@ enum Command {
     /// Leva junto o `Slot` de quem soltou: um `Watch` novo da mesma pessoa pode ter chegado antes.
     Unwatch(String, Feed, Arc<Slot>),
     Size(String, Feed, (u32, u32)),
+    /// Quantos quadros por segundo a prévia da minha tela precisa.
+    Rate(String, Feed, u32),
     /// Começa a transmitir a tela, ou troca o que está indo.
     Share(Share),
     /// Abre o seletor do sistema de novo para trocar o que vai na transmissão.
@@ -378,6 +391,7 @@ impl Session {
             feed,
             slot,
             size: Cell::default(),
+            rate: Cell::default(),
             commands: self.commands.clone(),
         }
     }
@@ -395,6 +409,7 @@ pub struct Watch {
     feed: Feed,
     slot: Arc<Slot>,
     size: Cell<(u32, u32)>,
+    rate: Cell<u32>,
     commands: mpsc::UnboundedSender<Command>,
 }
 
@@ -407,9 +422,31 @@ impl Watch {
         }
     }
 
+    /// Quantos quadros por segundo bastam. Só vale para a prévia da minha tela.
+    pub fn set_rate(&self, fps: u32) {
+        if self.rate.replace(fps) != fps {
+            let command = Command::Rate(self.identity.clone(), self.feed, fps);
+            self.commands.send(command).ok();
+        }
+    }
+
     /// O quadro mais novo, assim que houver um que ainda não foi pego.
+    #[allow(dead_code)] // só o peep-eco usa
     pub async fn next(&self) -> Picture {
         self.slot.take().await
+    }
+
+    /// O quadro que espera ser pego, se houver. Quadro que fica sem ser pego faz a prévia da
+    /// minha tela parar até ser pego.
+    #[allow(dead_code)] // só a janela usa
+    pub fn latest(&self) -> Option<Picture> {
+        self.slot.latest()
+    }
+
+    /// Volta quando chega um quadro novo.
+    #[allow(dead_code)] // só a janela usa
+    pub async fn arrived(&self) {
+        self.slot.arrived().await
     }
 
     /// Quadros convertidos até agora, inclusive os que ninguém pegou.
@@ -438,6 +475,8 @@ struct Watching {
     quality: Option<VideoQuality>,
     /// Enquanto a trilha está assinada.
     decoder: Option<Decoder>,
+    /// Quadros por segundo da prévia da minha tela.
+    fps: u32,
 }
 
 /// De quanto em quanto tempo o `Snapshot` pode mudar: 20 vezes por segundo.
@@ -493,6 +532,12 @@ struct Engine {
     published: Published,
     /// Onde a câmera põe a minha própria imagem, quando a janela mostra.
     preview: Preview,
+    /// O mesmo para a minha tela.
+    mirror: Shown,
+    /// Para onde vai a miniatura da tela (da `Join`).
+    still: Option<Still>,
+    /// De quem é a tela no palco, para o atributo `assistindo`.
+    watched: watch::Sender<String>,
     mic: MicSource,
     output: Option<String>,
     play: Play,
@@ -535,6 +580,9 @@ impl Engine {
             watching: HashMap::new(),
             published: Published::default(),
             preview: Preview::default(),
+            mirror: Shown::default(),
+            still: None,
+            watched: watch::channel(String::new()).0,
             mic: options.mic,
             output: options.output,
             camera: options.camera,
@@ -659,6 +707,7 @@ impl Engine {
                     size: (0, 0),
                     quality: None,
                     decoder: None,
+                    fps: 15,
                 };
                 self.watching.insert((identity, feed), watching);
                 return;
@@ -677,6 +726,12 @@ impl Engine {
             Command::Size(identity, feed, size) => {
                 if let Some(watching) = self.watching.get_mut(&(identity, feed)) {
                     watching.size = size;
+                }
+                return;
+            }
+            Command::Rate(identity, feed, fps) => {
+                if let Some(watching) = self.watching.get_mut(&(identity, feed)) {
+                    watching.fps = fps;
                 }
                 return;
             }
@@ -732,6 +787,7 @@ impl Engine {
         // Vídeo só de quem a janela mostra: `reconcile` assina o resto à mão.
         options.auto_subscribe = false;
         options.dynacast = true;
+        self.still = join.still.clone();
         let connect = Room::connect(&join.url, &join.token, options);
         tokio::pin!(connect);
         let (room, events) = loop {
@@ -820,6 +876,22 @@ impl Engine {
         let mut voices = HashMap::new();
         // Os envios de dados em andamento: soltos aqui, os que faltam são cancelados.
         let mut sending = JoinSet::new();
+        // Diz à sala de quem é a tela que assisto, um pedido por vez e sempre o mais novo.
+        let mut watched = self.watched.subscribe();
+        if !watched.borrow().is_empty() {
+            watched.mark_changed();
+        }
+        let mut background = JoinSet::new();
+        let me = room.local_participant();
+        background.spawn(async move {
+            while watched.changed().await.is_ok() {
+                let identity = watched.borrow_and_update().clone();
+                let attributes = HashMap::from([(WATCHING.to_owned(), identity)]);
+                if let Err(error) = me.set_attributes(attributes).await {
+                    log::warn!("atributo {WATCHING}: {error}");
+                }
+            }
+        });
         for command in waiting {
             self.act(room, command, &media, &mut sending).await;
         }
@@ -964,12 +1036,30 @@ impl Engine {
     /// Assina a voz de todos, e a tela, o som dela e a câmera só de quem a janela mostra. Começa a
     /// decodificar o que acabou de ser assinado e pede a camada do tamanho em que aparece.
     fn reconcile(&mut self, room: &Room) {
-        let me = (
-            room.local_participant().identity().to_string(),
-            Feed::Camera,
-        );
-        *self.preview.lock().unwrap() =
-            self.watching.get(&me).map(|watching| watching.slot.clone());
+        let me = room.local_participant().identity().to_string();
+        *self.preview.lock().unwrap() = self
+            .watching
+            .get(&(me.clone(), Feed::Camera))
+            .map(|watching| watching.slot.clone());
+        *self.mirror.lock().unwrap() =
+            self.watching
+                .get(&(me.clone(), Feed::Screen))
+                .map(|watching| Target {
+                    slot: watching.slot.clone(),
+                    size: watching.size,
+                    fps: watching.fps,
+                });
+        // A minha própria tela não conta: ninguém assiste a si mesmo.
+        let watched = self
+            .watching
+            .keys()
+            .find(|(identity, feed)| *feed == Feed::Screen && *identity != me)
+            .map_or_else(String::new, |(identity, _)| identity.clone());
+        self.watched.send_if_modified(|current| {
+            let changed = *current != watched;
+            *current = watched;
+            changed
+        });
         for participant in room.remote_participants().into_values() {
             let identity = participant.identity().to_string();
             for publication in participant.track_publications().into_values() {
@@ -1089,6 +1179,10 @@ fn member(participant: &Participant, me: bool, voice: (f32, bool), volumes: (f32
             .map(|screen| screen.dimension())
             .filter(|TrackDimension(width, _)| *width > 0)
             .map(|TrackDimension(width, height)| (width, height)),
+        watching: participant
+            .attributes()
+            .remove(WATCHING)
+            .filter(|identity| !identity.is_empty()),
         speaking: voice.1,
         // Em centésimos: diferença menor que isso não vale redesenhar.
         level: (voice.0 * 100.0).round() / 100.0,
@@ -1149,6 +1243,7 @@ mod tests {
             volume: 1.0,
             stream_volume: 1.0,
             screen_size: None,
+            watching: None,
         }
     }
 

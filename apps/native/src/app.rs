@@ -11,15 +11,19 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Presence, transition};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+};
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, BoxShadow, ClipboardItem, Context, Div,
     ElementId, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, Rgba, SharedString, Styled as _, Subscription, Task, Window, actions, div,
-    prelude::FluentBuilder as _, px, rgb,
+    Pixels, Render, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, actions, div, prelude::FluentBuilder as _, px, rgb,
 };
 
 use crate::api::{self, Person, Server};
@@ -30,6 +34,7 @@ use crate::platform::{self, sounds::Sound};
 use crate::room::{Feed, Link, Member, MicSource, Options, Session, Snapshot};
 use crate::theme;
 use settings::{Section, Settings};
+use sidebar::Thumb;
 use video::Video;
 
 /// O que mudou na sala entre duas notícias do motor e merece som (e aviso com a janela fechada).
@@ -147,6 +152,23 @@ struct Face {
     camera: bool,
     screen: bool,
     speaking: bool,
+    /// Quem assiste a tela dela, pelos nomes. Só a sala aberta sabe.
+    viewers: Vec<SharedString>,
+}
+
+/// As pessoas da sala aberta, cada uma com quem assiste a tela dela.
+fn faces(members: &[Member]) -> Vec<Face> {
+    members
+        .iter()
+        .map(|member| Face {
+            viewers: members
+                .iter()
+                .filter(|other| other.watching.as_ref() == Some(&member.identity))
+                .map(|other| SharedString::from(&other.name))
+                .collect(),
+            ..Face::from(member)
+        })
+        .collect()
 }
 
 impl From<&Person> for Face {
@@ -159,6 +181,7 @@ impl From<&Person> for Face {
             camera: person.camera,
             screen: person.screen,
             speaking: false,
+            viewers: Vec::new(),
         }
     }
 }
@@ -173,12 +196,36 @@ impl From<&Member> for Face {
             camera: member.camera,
             screen: member.screen,
             speaking: member.speaking,
+            viewers: Vec::new(),
         }
     }
 }
 
-/// O selo de quem transmite a tela. `text` é a cor do fundo em volta.
-fn live_badge(id: impl Into<ElementId>, text: Hsla) -> Div {
+/// O selo de quem transmite a tela, com um olho e quantos assistem (os nomes ao passar o mouse).
+/// `text` é a cor do fundo em volta.
+fn live_badge(id: SharedString, text: Hsla, viewers: &[SharedString]) -> Div {
+    let names = SharedString::from(viewers.join(", "));
+    h_flex()
+        .gap_1()
+        .child(live_dot(id.clone(), text))
+        .when(!viewers.is_empty(), |badge| {
+            badge.child(
+                h_flex()
+                    .id(SharedString::from(format!("{id}-olho")))
+                    .gap(px(3.))
+                    .px_1()
+                    .rounded(px(4.))
+                    .bg(tint(theme::BLACK, 0.45))
+                    .text_size(px(11.))
+                    .font_semibold()
+                    .child(Icon::new(IconName::Eye).xsmall())
+                    .child(viewers.len().to_string())
+                    .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx)),
+            )
+        })
+}
+
+fn live_dot(id: impl Into<ElementId>, text: Hsla) -> Div {
     h_flex()
         .gap(px(3.))
         .px_1()
@@ -288,6 +335,10 @@ pub struct Peep {
     /// O painel de compartilhar aberto.
     _share: Option<Subscription>,
     _updates: Task<()>,
+    /// A janela ganhou ou perdeu o foco: a prévia da minha tela pausa sem ele.
+    _activation: Subscription,
+    /// As miniaturas das telas ao vivo nas salas em que não estou, por sala e pessoa.
+    thumbs: HashMap<(String, String), Thumb>,
 }
 
 impl Peep {
@@ -324,6 +375,8 @@ impl Peep {
             _code_events: code_events,
             _share: None,
             _updates: updates,
+            _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            thumbs: HashMap::new(),
         };
         if this.config.ready() {
             this.poll(cx);
@@ -365,8 +418,14 @@ impl Peep {
                 }
             }
         }
-        // Os campos das Configurações eram da janela antiga, e as texturas da prévia também.
+        // Os campos das Configurações eram da janela antiga, e as texturas da prévia e das
+        // miniaturas também.
         self.settings = None;
+        self.thumbs.clear();
+        if let Some(Ok(server)) = self.server.clone() {
+            self.sync_thumbs(&server, cx);
+        }
+        self._activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
         let typed = self.code.read(cx).value();
         (self.code, self._code_events) = Self::code_input(window, cx);
         self.code
@@ -401,6 +460,9 @@ impl Peep {
                     this.missed = is_blip(&this.server, &answer, this.missed);
                     if this.missed || this.server.as_ref() == Some(&answer) {
                         return;
+                    }
+                    if let Ok(server) = &answer {
+                        this.sync_thumbs(server, cx);
                     }
                     if let Ok(Server { name, .. }) = &answer
                         && !name.is_empty()
@@ -561,10 +623,6 @@ impl Peep {
         self.room.as_ref()?.videos.get(&(identity.to_owned(), feed))
     }
 
-    fn video_mut(&mut self, key: &(String, Feed)) -> Option<&mut Video> {
-        self.room.as_mut()?.videos.get_mut(key)
-    }
-
     /// Abre e solta vídeos conforme o que a sala mostra, e passa a cada um o quadro mais novo.
     fn sync_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A prévia das Configurações mostra a minha câmera ligada.
@@ -572,6 +630,8 @@ impl Peep {
             .settings
             .as_ref()
             .is_some_and(|settings| settings.section == Section::Voice);
+        // Com as Configurações (ou a tela de conectar) no lugar da sala, a minha tela não aparece.
+        let hidden = self.settings.is_some() || self.connect.is_some();
         let Some(room) = &mut self.room else {
             return;
         };
@@ -596,6 +656,22 @@ impl Peep {
                     .find(|member| preview && member.me && member.camera)
                     .map(|me| (me.identity.clone(), Feed::Camera)),
             )
+            // O bloco Tua tela, na grade ou na faixa (no palco já veio acima).
+            .chain(
+                snapshot
+                    .members
+                    .iter()
+                    .find(|member| strip && member.me && member.screen)
+                    .map(|me| (me.identity.clone(), Feed::Screen)),
+            )
+            .filter(|(identity, feed)| {
+                !(hidden
+                    && *feed == Feed::Screen
+                    && snapshot
+                        .members
+                        .first()
+                        .is_some_and(|me| &me.identity == identity))
+            })
             .collect();
         for (_, video) in room.videos.extract_if(|key, _| !wanted.contains(key)) {
             video.release(window);
@@ -1188,6 +1264,7 @@ mod tests {
             volume: 1.,
             stream_volume: 1.,
             screen_size: None,
+            watching: None,
         };
         Snapshot {
             link,
