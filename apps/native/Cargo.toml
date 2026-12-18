@@ -26,7 +26,7 @@ livekit = { version = "0.14.0", features = ["rustls-tls-native-roots"] }
 # Já vem com o livekit: aqui só para dar nome ao erro de entrada recusada.
 livekit-signaling = "0.4.2"
 log = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smallvec = "1"

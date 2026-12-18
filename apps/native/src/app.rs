@@ -15,10 +15,11 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _};
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString, Styled as _, Subscription,
-    Task, Window, actions, div, px, rgb,
+    Task, Window, actions, div, prelude::FluentBuilder as _, px, rgb,
 };
 
 use crate::api::{self, Person, Server};
+use crate::chat::{Chat, ChatEvent, ChatServer, WIDTH as CHAT_WIDTH};
 use crate::config::{Config, normalize_code};
 use crate::connect::{Connect, ConnectEvent};
 use crate::room::{Link, Member, MicSource, Options, Session, Snapshot};
@@ -126,6 +127,11 @@ struct Active {
     snapshot: Option<Snapshot>,
     /// O controle de volume de cada pessoa da sala, pela identidade.
     sliders: HashMap<String, (Entity<SliderState>, Subscription)>,
+    /// Nasce quando a sala conecta: o chat precisa saber quem sou eu nela.
+    chat: Option<Entity<Chat>>,
+    _chat: Vec<Subscription>,
+    /// Leva as mensagens de dados da sala ao chat.
+    _data: Option<Task<()>>,
     _run: Task<()>,
 }
 
@@ -140,6 +146,8 @@ pub struct Peep {
     /// A última consulta falhou e a lista ficou na tela mesmo assim.
     missed: bool,
     collapsed: bool,
+    /// O chat da sala está aberto. Vale para as próximas salas também.
+    chat_open: bool,
     connect: Option<Entity<Connect>>,
     room: Option<Active>,
     /// O campo de Entrar com código.
@@ -172,6 +180,7 @@ impl Peep {
             server_name: SharedString::default(),
             missed: false,
             collapsed: false,
+            chat_open: false,
             connect: None,
             room: None,
             code,
@@ -336,6 +345,9 @@ impl Peep {
             session: None,
             snapshot: None,
             sliders: HashMap::new(),
+            chat: None,
+            _chat: Vec::new(),
+            _data: None,
             _run: run,
         });
         cx.notify();
@@ -374,6 +386,57 @@ impl Peep {
         let Some(room) = &mut self.room else {
             return;
         };
+        let reconnected = snapshot.link == Link::Connected
+            && room
+                .snapshot
+                .as_ref()
+                .is_some_and(|old| old.link == Link::Reconnecting);
+        if let (Some(chat), true) = (&room.chat, reconnected) {
+            // O que a sala espalhou com a conexão caída só está no histórico.
+            chat.update(cx, |chat, cx| chat.load(cx));
+        }
+        let me = snapshot.members.iter().find(|member| member.me);
+        if let (None, Some(me), Some(session)) = (&room.chat, me, &room.session) {
+            let server = ChatServer {
+                api_url: self.config.api_url.clone(),
+                invite_secret: self.config.invite_secret.clone(),
+                code: room.code.clone(),
+                name: self.config.name.clone(),
+                identity: me.identity.clone(),
+            };
+            let chat = cx.new(|cx| Chat::new(server, window, cx));
+            chat.update(cx, |chat, cx| chat.set_visible(self.chat_open, cx));
+            room._chat = vec![
+                cx.observe(&chat, |_, _, cx| cx.notify()),
+                cx.subscribe(&chat, |this, _, event: &ChatEvent, _| {
+                    let ChatEvent::Publish { payload, topic } = event;
+                    if let Some(session) = this.room.as_ref().and_then(|room| room.session.as_ref())
+                    {
+                        session.publish(payload.clone(), topic.clone());
+                    }
+                }),
+            ];
+            if let Some(mut data) = session.data() {
+                let target = chat.downgrade();
+                room._data = Some(cx.spawn(async move |_, cx| {
+                    while let Some(packet) = data.recv().await {
+                        // Os tópicos que a room-api e o chat usam; outros recursos usarão outros.
+                        if !matches!(packet.topic.as_deref(), Some("chat" | "typing")) {
+                            continue;
+                        }
+                        let delivered = target
+                            .update(cx, |chat, cx| {
+                                chat.on_data(&packet.payload, packet.from.as_deref(), cx)
+                            })
+                            .is_ok();
+                        if !delivered {
+                            break;
+                        }
+                    }
+                }));
+            }
+            room.chat = Some(chat);
+        }
         room.sliders
             .retain(|identity, _| snapshot.members.iter().any(|m| &m.identity == identity));
         for member in snapshot.members.iter().filter(|member| !member.me) {
@@ -466,6 +529,14 @@ impl Peep {
         }
     }
 
+    fn toggle_chat(&mut self, cx: &mut Context<Self>) {
+        self.chat_open = !self.chat_open;
+        if let Some(chat) = self.room.as_ref().and_then(|room| room.chat.as_ref()) {
+            chat.update(cx, |chat, cx| chat.set_visible(self.chat_open, cx));
+        }
+        cx.notify();
+    }
+
     fn toggle_muted(&mut self, cx: &mut Context<Self>) {
         // Abrir o microfone com o som desligado religa o som junto.
         if self.config.deafened {
@@ -525,6 +596,22 @@ impl Render for Peep {
         let staged = Presence::new("palco", self.room.is_some())
             .transition(motion())
             .sample(window, cx);
+        let chat = self.room.as_ref().and_then(|room| room.chat.clone());
+        // Janela estreita: o chat cobre o palco em vez de espremer.
+        let overlay = viewport.width < px(700.);
+        let chat_width = transition(
+            "chat",
+            if chat.is_some() && self.chat_open {
+                CHAT_WIDTH
+            } else {
+                px(0.)
+            },
+            motion(),
+            window,
+            cx,
+        );
+        // Fechando, o painel fica até a largura chegar a zero.
+        let chat = chat.filter(|_| chat_width > px(0.5));
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
         let root = div()
@@ -544,7 +631,8 @@ impl Render for Peep {
                     .child(connect.clone()),
             );
         }
-        let center = gpui_kit::size(viewport.width - width, viewport.height - BAR);
+        let beside = if overlay { px(0.) } else { chat_width };
+        let center = gpui_kit::size(viewport.width - width - beside, viewport.height - BAR);
         let main = if self.room.is_some() {
             self.stage(center, window, cx).opacity(staged.progress)
         } else {
@@ -562,6 +650,29 @@ impl Render for Peep {
                 .child(self.sidebar(rail_content, appear.progress, window, cx)),
         )
         .child(main.flex_1().min_w_0().h_full())
+        .when_some(chat, |root, chat| {
+            // A borda da esquerda é do próprio chat.
+            let panel = div()
+                .w(chat_width)
+                .h_full()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .child(div().w(CHAT_WIDTH).h_full().child(chat));
+            if overlay {
+                // Abaixo da barra do topo: o balão que fecha o chat continua à mão.
+                root.relative().child(
+                    panel
+                        .absolute()
+                        .top(BAR)
+                        .bottom_0()
+                        .right_0()
+                        .h_auto()
+                        .shadow_lg(),
+                )
+            } else {
+                root.child(panel)
+            }
+        })
     }
 }
 

@@ -4,6 +4,7 @@
 
 mod api;
 mod app;
+mod chat;
 mod config;
 mod connect;
 mod room;

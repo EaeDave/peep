@@ -4,7 +4,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Presence, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     Context, Div, ParentElement as _, Pixels, Size, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb, size,
@@ -36,6 +38,54 @@ fn tile(area: Size<Pixels>, count: usize) -> Size<Pixels> {
 }
 
 impl Peep {
+    /// O balão do chat, com quantas mensagens chegaram com ele fechado.
+    fn chat_button(&self, cx: &mut Context<Self>) -> Div {
+        let unread = self
+            .room
+            .as_ref()
+            .and_then(|room| room.chat.as_ref())
+            .map_or(0, |chat| chat.read(cx).unread());
+        let background = cx.theme().background;
+        div()
+            .relative()
+            .child(
+                Button::new("chat")
+                    .ghost()
+                    .selected(self.chat_open)
+                    .icon(Icon::new(IconName::MessageSquare))
+                    .tooltip(if self.chat_open {
+                        "Fechar chat"
+                    } else {
+                        "Abrir chat"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_chat(cx))),
+            )
+            .when(unread > 0 && !self.chat_open, |button| {
+                button.child(
+                    div()
+                        .absolute()
+                        .top(px(-2.))
+                        .right(px(-2.))
+                        .min_w(px(16.))
+                        .h(px(16.))
+                        .px_1()
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(theme::LIVE))
+                        .text_color(background)
+                        .text_size(px(10.))
+                        .font_bold()
+                        .child(if unread > 99 {
+                            "99+".to_string()
+                        } else {
+                            unread.to_string()
+                        }),
+                )
+            })
+    }
+
     /// `area` é o espaço do palco, sem a barra do topo.
     pub(super) fn stage(
         &self,
@@ -81,7 +131,8 @@ impl Peep {
                     .icon(Icon::new(IconName::UserPlus))
                     .tooltip("Copiar código da sala")
                     .on_click(cx.listener(|this, _, window, cx| this.copy_invite(window, cx))),
-            );
+            )
+            .child(self.chat_button(cx));
         let waiting = |label: &'static str| {
             h_flex()
                 .gap_2()
