@@ -218,7 +218,6 @@ fn capture(
         }
         Lens::Device(index) => device(index, stop)?,
     };
-    let mut shown = 0u64;
     while !stop.load(Relaxed) {
         let Some(mut full) = next()? else {
             continue;
@@ -234,25 +233,23 @@ fn capture(
         } else {
             full.scale(fit_width as i32, fit_height as i32)
         };
+        // Todos os quadros: a própria imagem a meia velocidade parece travada. O slot guarda só o
+        // mais novo, então um desenho atrasado não acumula.
         if let Some(slot) = preview.lock().unwrap().clone() {
-            shown += 1;
-            // Metade dos quadros basta para a própria imagem.
-            if shown.is_multiple_of(2) {
-                let (width, height) = (buffer.width(), buffer.height());
-                let mut bgra = vec![0; (width * height * 4) as usize];
-                buffer.to_argb(
-                    VideoFormatType::ARGB,
-                    &mut bgra,
-                    width * 4,
-                    width as i32,
-                    height as i32,
-                );
-                slot.put(Picture {
-                    width,
-                    height,
-                    bgra,
-                });
-            }
+            let (width, height) = (buffer.width(), buffer.height());
+            let mut bgra = vec![0; (width * height * 4) as usize];
+            buffer.to_argb(
+                VideoFormatType::ARGB,
+                &mut bgra,
+                width * 4,
+                width as i32,
+                height as i32,
+            );
+            slot.put(Picture {
+                width,
+                height,
+                bgra,
+            });
         }
         if let Some(video) = video {
             video.capture_frame(&VideoFrame {

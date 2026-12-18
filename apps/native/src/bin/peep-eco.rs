@@ -479,6 +479,21 @@ async fn share(
         size == Some((1280, 720)) && preview.failed().is_none(),
         format!("{size:?}"),
     );
+    // A própria imagem anda no ritmo da câmera (30 fps), não na metade.
+    let start = std::time::Instant::now();
+    let mut frames = 0;
+    while start.elapsed() < Duration::from_secs(2) {
+        if tokio::time::timeout(LIMIT, preview.next()).await.is_err() {
+            break;
+        }
+        frames += 1;
+    }
+    let fps = frames as f64 / start.elapsed().as_secs_f64();
+    checks.check(
+        "a prévia mostra todos os quadros da câmera",
+        fps >= 25.0,
+        format!("{fps:.1} fps"),
+    );
 }
 
 /// O Edu pede a tela no instante em que a sala conecta, enquanto o microfone ainda publica: o
