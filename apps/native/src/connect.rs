@@ -13,7 +13,7 @@ use crate::config::{Config, normalize_url, sends_key_in_clear};
 use crate::theme;
 
 pub enum ConnectEvent {
-    Connected(Config),
+    Connected(Box<Config>),
     Cancelled,
 }
 
@@ -100,7 +100,7 @@ impl Connect {
             this.update(cx, |this, cx| {
                 this.testing = None;
                 match answer {
-                    Ok(_) => cx.emit(ConnectEvent::Connected(config)),
+                    Ok(_) => cx.emit(ConnectEvent::Connected(Box::new(config))),
                     Err(api::Error::Key) => this.error = Some("Chave recusada"),
                     Err(api::Error::Offline | api::Error::Missing) => {
                         this.error = Some("Servidor não respondeu")

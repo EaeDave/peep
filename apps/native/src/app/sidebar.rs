@@ -16,7 +16,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{Active, BAR, Face, Peep, RAIL, SIDEBAR, avatar, tint};
+use super::{Active, BAR, Face, Peep, RAIL, SIDEBAR, avatar, live_badge, tint};
 use crate::api::{self, Room};
 use crate::room::Link;
 use crate::theme;
@@ -248,44 +248,21 @@ impl Peep {
                     .text_left()
                     .child(face.name.clone()),
             )
-            .when(face.screen, |row| {
-                row.child(
-                    div()
-                        .px_1()
-                        .rounded(px(4.))
-                        .bg(rgb(theme::LIVE))
-                        .text_color(background)
-                        .text_size(px(10.))
-                        .font_bold()
-                        .child("AO VIVO"),
-                )
-            })
+            .when(face.screen, |row| row.child(live_badge(background)))
             .when(!face.mic, |row| {
                 row.child(Icon::new(IconName::MicOff).small().text_color(muted))
             })
             .when(face.camera, |row| {
                 row.child(Icon::new(IconName::Video).small().text_color(muted))
             });
-        let slider = open
-            .filter(|_| !face.me)
-            .and_then(|open| open.sliders.get(face.identity.as_ref()))
-            .map(|(slider, _)| slider.clone());
-        let Some(slider) = slider else {
+        let open = open.filter(|_| !face.me);
+        let Some(voice) = open.and_then(|open| self.volume(open, face, false, cx)) else {
             return row.h(px(30.)).pl(px(26.)).pr_2().into_any_element();
         };
-        let silenced = self
-            .config
-            .silenced
-            .iter()
-            .any(|name| name == face.name.as_ref());
-        let percent = (self
-            .config
-            .volumes
-            .get(face.name.as_ref())
-            .copied()
-            .unwrap_or(1.)
-            * 100.)
-            .round() as u32;
+        let stream = open
+            .filter(|_| face.screen)
+            .and_then(|open| self.volume(open, face, true, cx));
+        let silenced = self.is_silenced(&face.name);
         let (identity, name) = (face.identity.to_string(), face.name.to_string());
         Popover::new(SharedString::from(format!("pessoa-{}", face.identity)))
             .anchor(Anchor::TopLeft)
@@ -308,17 +285,8 @@ impl Peep {
                             .font_semibold()
                             .child(face.name.clone()),
                     )
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .child(
-                                h_flex()
-                                    .justify_between()
-                                    .child("Volume")
-                                    .child(div().text_color(muted).child(format!("{percent}%"))),
-                            )
-                            .child(Slider::new(&slider).disabled(silenced)),
-                    )
+                    .child(voice)
+                    .children(stream)
                     .child(
                         Checkbox::new(SharedString::from(format!("silenciar-{}", face.identity)))
                             .label("Silenciar para mim")
@@ -329,6 +297,46 @@ impl Peep {
                     ),
             )
             .into_any_element()
+    }
+
+    fn is_silenced(&self, name: &str) -> bool {
+        self.config.silenced.iter().any(|silenced| silenced == name)
+    }
+
+    /// O controle de volume da voz de uma pessoa da sala ou, com `stream`, do som da tela dela.
+    pub(super) fn volume(
+        &self,
+        open: &Active,
+        face: &Face,
+        stream: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let (slider, _) = open.sliders.get(&(face.identity.to_string(), stream))?;
+        let volumes = if stream {
+            &self.config.stream_volumes
+        } else {
+            &self.config.volumes
+        };
+        let percent = volumes.get(face.name.as_ref()).copied().unwrap_or(1.) * 100.;
+        Some(
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(if stream {
+                            "Volume da transmissão"
+                        } else {
+                            "Volume"
+                        })
+                        .child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{}%", percent.round() as u32)),
+                        ),
+                )
+                .child(Slider::new(slider).disabled(self.is_silenced(&face.name))),
+        )
     }
 
     /// O painel da sala aberta: como está a conexão e o botão de sair.

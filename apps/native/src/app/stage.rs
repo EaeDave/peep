@@ -1,25 +1,34 @@
-//! O centro da janela com uma sala aberta: a grade de quem está nela.
+//! O centro da janela com uma sala aberta: a grade de quem está nela, ou o palco com a tela (ou
+//! câmera) assistida grande e uma faixa embaixo com as outras.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Presence, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Context, Div, ParentElement as _, Pixels, Size, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, rgb, size,
+    Anchor, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Pixels, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, rgb, size,
 };
 
-use super::{BAR, Face, Peep, avatar, tint};
-use crate::room::Link;
+use super::{Active, BAR, Face, Peep, avatar, live_badge, tint};
+use crate::room::{Feed, Link};
 use crate::theme;
 
 const GAP: Pixels = px(12.);
 const MARGIN: Pixels = px(24.);
+/// Bloco da faixa embaixo do palco.
+const STRIP_TILE: Size<Pixels> = Size {
+    width: px(130.),
+    height: px(73.),
+};
+const STRIP_PAD: Pixels = px(8.);
 
-/// Colunas e linhas da grade: 3 colunas até 9 pessoas, 4 até 16, 5 até 25.
+/// Colunas e linhas da grade: 3 colunas até 9 blocos, 4 até 16, 5 até 25.
 fn grid(count: usize) -> (usize, usize) {
     let columns = (1..=5)
         .find(|columns| columns * columns >= count)
@@ -27,7 +36,7 @@ fn grid(count: usize) -> (usize, usize) {
     (columns, count.div_ceil(columns).max(1))
 }
 
-/// O maior bloco 16:9 que deixa `count` pessoas caberem em `area` sem rolar.
+/// O maior bloco 16:9 que deixa `count` blocos caberem em `area` sem rolar.
 fn tile(area: Size<Pixels>, count: usize) -> Size<Pixels> {
     let (columns, rows) = grid(count);
     let wide = (area.width - MARGIN * 2. - GAP * (columns - 1) as f32) / columns as f32;
@@ -35,6 +44,20 @@ fn tile(area: Size<Pixels>, count: usize) -> Size<Pixels> {
     // Sem mínimo: 25 pessoas em janela pequena ainda cabem, só que menores.
     let width = wide.min(tall * (16. / 9.)).min(px(640.)).max(px(1.));
     size(width, width * (9. / 16.))
+}
+
+/// O maior retângulo com a proporção `aspect` (largura sobre altura) dentro de `area`: o tamanho
+/// em que o vídeo do palco aparece.
+fn fit(area: Size<Pixels>, aspect: f32) -> Size<Pixels> {
+    let width = area.width.min(area.height * aspect);
+    size(width, width / aspect)
+}
+
+/// Um bloco da grade ou da faixa.
+enum Tile {
+    Person(Face),
+    /// A tela que a pessoa transmite.
+    Screen(Face),
 }
 
 impl Peep {
@@ -86,19 +109,95 @@ impl Peep {
             })
     }
 
-    /// `area` é o espaço do palco, sem a barra do topo.
+    /// `area` é o espaço do palco, sem a barra do topo. Em tela cheia (`full`) não há barra nem
+    /// faixa, e os controles somem quando o mouse para.
     pub(super) fn stage(
         &self,
         area: Size<Pixels>,
+        full: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
-        let (muted, border, radius) = (theme.muted_foreground, theme.border, theme.radius_lg);
+        let (muted, border) = (theme.muted_foreground, theme.border);
         let Some(room) = &self.room else {
             return div();
         };
-        let snapshot = room.snapshot.as_ref();
+        let watching = Presence::new("assistindo", room.watching.is_some())
+            .transition(theme::motion())
+            .sample(window, cx)
+            .progress;
+        let controls = Presence::new("controles", !full || self.controls_shown())
+            .transition(theme::motion())
+            .sample(window, cx)
+            .progress;
+        let body = match room.snapshot.as_ref() {
+            Some(snapshot) if snapshot.link != Link::Connecting => {
+                // shortcut: mostra só as 25 primeiras pessoas; paginar quando uma sala passar disso.
+                let faces: Vec<Face> = snapshot.members.iter().map(Face::from).collect();
+                let screens = faces
+                    .iter()
+                    .filter(|face| face.screen && !face.me)
+                    .cloned()
+                    .map(Tile::Screen);
+                let tiles: Vec<Tile> = faces
+                    .iter()
+                    .cloned()
+                    .map(Tile::Person)
+                    .take(25)
+                    // As telas ao vivo aparecem sempre, mesmo numa sala cheia.
+                    .chain(screens)
+                    .collect();
+                let content = match &room.watching {
+                    Some(key) => self
+                        .watching(room, key, tiles, area, full, controls, window, cx)
+                        .opacity(watching),
+                    None => self
+                        .grid(tiles, area, window, cx)
+                        .opacity(1. - watching)
+                        .when(full, |grid| {
+                            grid.child(
+                                h_flex()
+                                    .absolute()
+                                    .bottom_3()
+                                    .right_3()
+                                    .opacity(controls)
+                                    .child(self.fullscreen_button("tela-cheia-grade", full, cx)),
+                            )
+                        }),
+                };
+                content.when(snapshot.link == Link::Reconnecting, |content| {
+                    content.child(
+                        h_flex()
+                            .absolute()
+                            .top_3()
+                            .left_0()
+                            .right_0()
+                            .justify_center()
+                            .child(waiting("Reconectando", muted)),
+                    )
+                })
+            }
+            _ => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(waiting("Conectando", muted)),
+        };
+        let body = div()
+            .id("corpo")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .bg(rgb(theme::DEEP))
+            .when(full, |body| {
+                body.on_mouse_move(cx.listener(|this, _, _, cx| this.poke(cx)))
+            })
+            .child(body.size_full());
+        if full {
+            return v_flex().child(body);
+        }
         let bar = h_flex()
             .h(BAR)
             .flex_shrink_0()
@@ -132,100 +231,391 @@ impl Peep {
                     .tooltip("Copiar código da sala")
                     .on_click(cx.listener(|this, _, window, cx| this.copy_invite(window, cx))),
             )
-            .child(self.chat_button(cx));
-        let waiting = |label: &'static str| {
-            h_flex()
-                .gap_2()
-                .text_color(muted)
-                .child(Spinner::new().small())
-                .child(label)
+            .child(self.chat_button(cx))
+            .child(self.fullscreen_button("tela-cheia", full, cx));
+        v_flex().child(bar).child(body)
+    }
+
+    fn fullscreen_button(&self, id: &'static str, full: bool, cx: &mut Context<Self>) -> Button {
+        let (icon, tip) = if full {
+            (IconName::Minimize, "Sair da tela cheia (Esc)")
+        } else {
+            (IconName::Maximize, "Tela cheia (F)")
         };
-        let body = match snapshot {
-            Some(snapshot) if snapshot.link != Link::Connecting => {
-                // shortcut: mostra só as 25 primeiras pessoas; paginar quando uma sala passar disso.
-                let faces: Vec<Face> = snapshot.members.iter().take(25).map(Face::from).collect();
-                let tile = tile(area, faces.len());
-                let (columns, _) = grid(faces.len());
-                let mut tiles: Vec<_> = faces
-                    .iter()
-                    .map(|face| {
-                        let ring = transition(
-                            (face.identity.clone(), "bloco"),
-                            if face.speaking { 1. } else { 0. },
-                            theme::motion(),
-                            window,
-                            cx,
-                        );
-                        let enter = Presence::new((face.identity.clone(), "entra"), true)
-                            .transition(theme::motion())
-                            .sample(window, cx)
-                            .progress;
+        Button::new(id)
+            .ghost()
+            .icon(Icon::new(icon))
+            .tooltip(tip)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_fullscreen(window, cx)))
+    }
+
+    /// Todos os blocos, em linhas centradas.
+    fn grid(
+        &self,
+        tiles: Vec<Tile>,
+        area: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let size = tile(area, tiles.len());
+        let (columns, _) = grid(tiles.len());
+        let mut blocks: Vec<AnyElement> = tiles
+            .iter()
+            .map(|tile| match tile {
+                Tile::Person(face) => self.person_tile(face, size, window, cx),
+                Tile::Screen(face) => self.screen_tile(face, size, false, cx),
+            })
+            .collect();
+        // Linhas montadas aqui, não por quebra automática: arredondamento de pixel jogava o
+        // último bloco de uma linha cheia para a linha de baixo.
+        let mut rows = Vec::new();
+        while !blocks.is_empty() {
+            let rest = blocks.split_off(columns.min(blocks.len()));
+            rows.push(h_flex().justify_center().gap(GAP).children(blocks));
+            blocks = rest;
+        }
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(v_flex().gap(GAP).children(rows))
+    }
+
+    /// Uma pessoa: a câmera, se estiver ligada, senão as iniciais.
+    fn person_tile(
+        &self,
+        face: &Face,
+        size: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, radius) = (theme.muted_foreground, theme.radius_lg);
+        let ring = transition(
+            (face.identity.clone(), "bloco"),
+            if face.speaking { 1. } else { 0. },
+            theme::motion(),
+            window,
+            cx,
+        );
+        let enter = Presence::new((face.identity.clone(), "entra"), true)
+            .transition(theme::motion())
+            .sample(window, cx)
+            .progress;
+        let camera = self.camera(face, size, window);
+        div()
+            .relative()
+            .w(size.width)
+            .h(size.height)
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .rounded(radius)
+            .bg(rgb(theme::SURFACE))
+            .opacity(enter)
+            .map(|tile| match camera {
+                Some(camera) => tile.child(camera.rounded(radius)),
+                None => tile.child(avatar(
+                    &face.name,
+                    (size.height * 0.32).clamp(px(36.), px(96.)),
+                )),
+            })
+            .child(
+                h_flex()
+                    .absolute()
+                    .left_3()
+                    .right_3()
+                    .bottom_2()
+                    .gap_2()
+                    .child(name_label(face.name.clone()))
+                    .when(!face.mic, |row| {
+                        row.child(Icon::new(IconName::MicOff).small().text_color(muted))
+                    }),
+            )
+            // Por cima do vídeo, para o anel de quem fala não ficar escondido.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius)
+                    .border_2()
+                    .border_color(tint(theme::SPEAKING, ring)),
+            )
+            .into_any_element()
+    }
+
+    /// O vídeo da câmera de `face` cobrindo um bloco de `size`, quando já chegou um quadro.
+    fn camera(&self, face: &Face, size: Size<Pixels>, window: &Window) -> Option<gpui_kit::Img> {
+        let video = self.video(&face.identity, Feed::Camera)?;
+        video.set_size(size, window);
+        let image = video.image()?;
+        Some(
+            img(image)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        )
+    }
+
+    /// A tela que alguém transmite, com o botão de assistir. `small` é o bloco da faixa.
+    fn screen_tile(
+        &self,
+        face: &Face,
+        size: Size<Pixels>,
+        small: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (background, radius) = (theme.background, theme.radius_lg);
+        let identity = face.identity.to_string();
+        let watch = Button::new(SharedString::from(format!("assistir-{}", face.identity)))
+            .label("Assistir")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.watch(Some((identity.clone(), Feed::Screen)), cx)
+            }));
+        div()
+            .relative()
+            .w(size.width)
+            .h(size.height)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius)
+            .bg(rgb(theme::HOVER))
+            .child(if small {
+                watch.primary().outline().small()
+            } else {
+                watch.primary().large()
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .child(live_badge(background)),
+            )
+            .when(!small, |tile| {
+                tile.child(
+                    h_flex()
+                        .absolute()
+                        .left_3()
+                        .right_3()
+                        .bottom_2()
+                        .child(name_label(format!("Tela de {}", face.name).into())),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// O palco: o vídeo assistido grande sobre preto e, fora da tela cheia, a faixa com as outras
+    /// telas e as câmeras.
+    #[allow(clippy::too_many_arguments)]
+    fn watching(
+        &self,
+        room: &Active,
+        key: &(String, Feed),
+        tiles: Vec<Tile>,
+        area: Size<Pixels>,
+        full: bool,
+        controls: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        let (background, radius) = (theme.background, theme.radius_lg);
+        let (identity, feed) = key;
+        // A faixa: as telas e depois as câmeras que não estão no palco.
+        let strip: Vec<AnyElement> = if full {
+            Vec::new()
+        } else {
+            let (screens, people): (Vec<&Tile>, Vec<&Tile>) = tiles
+                .iter()
+                .partition(|tile| matches!(tile, Tile::Screen(_)));
+            screens
+                .into_iter()
+                .chain(people)
+                .filter_map(|tile| match tile {
+                    Tile::Screen(face)
+                        if !(*feed == Feed::Screen
+                            && face.identity.as_ref() == identity.as_str()) =>
+                    {
+                        Some(self.screen_tile(face, STRIP_TILE, true, cx))
+                    }
+                    Tile::Person(face)
+                        if face.camera
+                            && !face.me
+                            && !(*feed == Feed::Camera
+                                && face.identity.as_ref() == identity.as_str()) =>
+                    {
+                        let camera = self.camera(face, STRIP_TILE, window)?;
+                        let key = (face.identity.to_string(), Feed::Camera);
+                        Some(
+                            div()
+                                .id(SharedString::from(format!("faixa-{}", face.identity)))
+                                .relative()
+                                .w(STRIP_TILE.width)
+                                .h(STRIP_TILE.height)
+                                .flex_shrink_0()
+                                .overflow_hidden()
+                                .rounded(radius)
+                                .bg(rgb(theme::SURFACE))
+                                .cursor_pointer()
+                                .child(camera.rounded(radius))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_2()
+                                        .bottom_1()
+                                        .right_2()
+                                        .child(name_label(face.name.clone())),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.watch(Some(key.clone()), cx)
+                                }))
+                                .into_any_element(),
+                        )
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let strip_height = if strip.is_empty() {
+            px(0.)
+        } else {
+            STRIP_TILE.height + STRIP_PAD * 2.
+        };
+        let face = tiles.iter().find_map(|tile| match tile {
+            Tile::Person(face) if face.identity.as_ref() == identity.as_str() => Some(face.clone()),
+            _ => None,
+        });
+        let video = self.video(identity, *feed);
+        let image = video.and_then(|video| video.image());
+        // O tamanho que o vídeo ocupa: com a proporção do quadro que chegou, senão 16:9.
+        let aspect = image.as_ref().map_or(16. / 9., |image| {
+            let frame = image.size(0);
+            frame.width.0 as f32 / frame.height.0.max(1) as f32
+        });
+        if let Some(video) = video {
+            video.set_size(
+                fit(size(area.width, area.height - strip_height), aspect),
+                window,
+            );
+        }
+        let screen = *feed == Feed::Screen;
+        let chip = h_flex()
+            .absolute()
+            .top_3()
+            .left_3()
+            .gap_1()
+            .opacity(controls)
+            .child(
+                h_flex()
+                    .h(px(30.))
+                    .pl_1()
+                    .pr_2()
+                    .gap_2()
+                    .rounded_full()
+                    .bg(tint(theme::SURFACE, 0.85))
+                    .when_some(face.as_ref(), |chip, face| {
+                        chip.child(avatar(&face.name, px(22.)))
+                            .child(name_label(face.name.clone()))
+                    })
+                    .when(screen, |chip| chip.child(live_badge(background))),
+            )
+            .child(
+                Button::new("voltar-grade")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Close))
+                    .tooltip("Voltar para a grade (Esc)")
+                    .on_click(cx.listener(|this, _, _, cx| this.watch(None, cx))),
+            );
+        let volume = face
+            .as_ref()
+            .filter(|_| screen)
+            .and_then(|face| self.volume(room, face, true, cx))
+            .map(|slider| {
+                Popover::new("volume-transmissao")
+                    .anchor(Anchor::BottomRight)
+                    .trigger(
+                        Button::new("abrir-volume-transmissao")
+                            .ghost()
+                            .icon(Icon::new(IconName::Volume2))
+                            .tooltip("Volume da transmissão"),
+                    )
+                    .child(div().w(px(220.)).child(slider))
+            });
+        let fullscreen = self.fullscreen_button("tela-cheia-palco", full, cx);
+        let stage = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .bg(rgb(theme::BLACK))
+            .when_some(image, |stage, image| {
+                stage.child(img(image).size_full().object_fit(ObjectFit::Contain))
+            })
+            .when(
+                video.is_some_and(|video| video.image().is_none()),
+                |stage| {
+                    stage.child(
                         div()
-                            .relative()
-                            .w(tile.width)
-                            .h(tile.height)
+                            .absolute()
+                            .inset_0()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(radius)
-                            .bg(rgb(theme::SURFACE))
-                            .border_2()
-                            .border_color(tint(theme::SPEAKING, ring))
-                            .opacity(enter)
-                            .child(avatar(
-                                &face.name,
-                                (tile.height * 0.32).clamp(px(36.), px(96.)),
-                            ))
-                            .child(
-                                h_flex()
-                                    .absolute()
-                                    .left_3()
-                                    .right_3()
-                                    .bottom_2()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .truncate()
-                                            .text_size(px(13.))
-                                            .font_medium()
-                                            .child(face.name.clone()),
-                                    )
-                                    .when(!face.mic, |row| {
-                                        row.child(
-                                            Icon::new(IconName::MicOff).small().text_color(muted),
-                                        )
-                                    }),
-                            )
-                    })
-                    .collect();
-                // Linhas montadas aqui, não por quebra automática: arredondamento de pixel
-                // jogava o último bloco de uma linha cheia para a linha de baixo.
-                let mut rows = Vec::new();
-                while !tiles.is_empty() {
-                    let rest = tiles.split_off(columns.min(tiles.len()));
-                    rows.push(h_flex().justify_center().gap(GAP).children(tiles));
-                    tiles = rest;
-                }
-                v_flex()
-                    .gap(GAP)
-                    .children(rows)
-                    .when(snapshot.link == Link::Reconnecting, |grid| {
-                        grid.child(h_flex().justify_center().child(waiting("Reconectando")))
-                    })
-            }
-            _ => waiting("Conectando"),
-        };
-        v_flex().child(bar).child(
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(theme::DEEP))
-                .child(body),
-        )
+                            .child(Spinner::new()),
+                    )
+                },
+            )
+            .child(chip)
+            .child(
+                h_flex()
+                    .absolute()
+                    .bottom_3()
+                    .right_3()
+                    .gap_1()
+                    .opacity(controls)
+                    .children(volume)
+                    .child(fullscreen),
+            );
+        v_flex().child(stage).when(!strip.is_empty(), |stage| {
+            stage.child(
+                h_flex()
+                    .h(strip_height)
+                    .flex_shrink_0()
+                    .justify_center()
+                    .gap(px(10.))
+                    .p(STRIP_PAD)
+                    .bg(background)
+                    .children(strip),
+            )
+        })
     }
+}
+
+fn waiting(label: &'static str, muted: gpui_kit::Hsla) -> Div {
+    h_flex()
+        .gap_2()
+        .text_color(muted)
+        .child(Spinner::new().small())
+        .child(label)
+}
+
+/// O nome no canto de um bloco, legível também sobre vídeo.
+fn name_label(name: SharedString) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .px_1()
+        .rounded(px(4.))
+        .bg(tint(theme::BLACK, 0.35))
+        .text_size(px(13.))
+        .font_medium()
+        .child(name)
 }
 
 #[cfg(test)]
@@ -261,5 +651,24 @@ mod tests {
         }
         // Uma pessoa sozinha não vira um bloco do tamanho da janela.
         assert_eq!(tile(area, 1).width, px(640.));
+    }
+
+    #[test]
+    fn stage_video_fills_one_side_and_keeps_its_shape() {
+        let wide = 16. / 9.;
+        // Palco mais largo que 16:9: a altura manda, sobra preto dos lados.
+        assert_eq!(
+            fit(size(px(1040.), px(500.)), wide),
+            size(px(500. * wide), px(500.))
+        );
+        // Palco alto (janela em meia tela): a largura manda.
+        let tall = fit(size(px(600.), px(800.)), wide);
+        assert_eq!(tall.width, px(600.));
+        assert!((tall.height.as_f32() - 337.5).abs() < 0.01);
+        // Tela 4:3 num palco 16:9.
+        assert_eq!(
+            fit(size(px(1600.), px(900.)), 4. / 3.),
+            size(px(1200.), px(900.))
+        );
     }
 }
