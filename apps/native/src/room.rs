@@ -27,6 +27,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[allow(unused_imports)] // só a janela usa
+pub use self::device::Choice;
+
 use futures::StreamExt as _;
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::{
@@ -43,7 +46,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
-use self::audio::{Audio, FRAME, RATE, Tone};
+use self::audio::{Audio, FRAME, Meter, RATE, Tone};
 use self::camera::Preview;
 #[allow(unused_imports)]
 pub use self::picker::{Candidate, HEIGHTS, RATES, allowed, candidates, portal};
@@ -63,8 +66,8 @@ pub struct Join {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MicSource {
-    /// O microfone padrão do sistema.
-    Default,
+    /// Um microfone, pelo id que `devices` devolve; `None` é o padrão do sistema.
+    Device(Option<String>),
     /// Um tom contínuo nesta frequência (Hz) no lugar do microfone: teste sem dispositivo.
     #[allow(dead_code)] // só o peep-eco usa
     Tone(f32),
@@ -75,6 +78,10 @@ pub struct Options {
     pub muted: bool,
     pub deafened: bool,
     pub mic: MicSource,
+    /// A saída de som, pelo id que `devices` devolve; `None` é a padrão do sistema.
+    pub output: Option<String>,
+    /// Supressão de ruído "Leve" no microfone.
+    pub denoise: bool,
     /// Volumes salvos, pelo nome da pessoa: valem desde o primeiro som de quem entra, antes de a
     /// janela ter a chance de mandar `set_volume`.
     pub volumes: HashMap<String, f32>,
@@ -174,6 +181,9 @@ enum Command {
     StopShare,
     Camera(bool),
     Publish(Vec<u8>, Option<String>),
+    Mic(Option<String>),
+    Output(Option<String>),
+    Denoise(bool),
 }
 
 /// De onde a saída de som puxa a mistura: enche o bloco (múltiplo de 10 ms, mono, 48 kHz) que
@@ -181,6 +191,51 @@ enum Command {
 pub(crate) type Render = Box<dyn FnMut(&mut [i16], Duration) + Send>;
 /// Como um dispositivo avisa que parou de vez.
 pub(crate) type Lost = Box<dyn FnMut() + Send>;
+/// Abre a saída de som pelo id (`None` é a padrão), que passa a puxar a mistura de `Render`. O
+/// que volta fica vivo enquanto a saída tocar.
+type Play = Box<dyn FnMut(Option<&str>, Render, Lost) -> Result<Box<dyn Send>, String> + Send>;
+
+/// Os microfones (`input`) ou as saídas de som para escolher, sem o padrão do sistema. Só
+/// lista: nenhum dispositivo é aberto.
+#[allow(dead_code)] // só a janela usa
+pub fn devices(input: bool) -> Vec<Choice> {
+    device::devices(input)
+}
+
+/// O microfone aberto só para mostrar o nível, fora da sala. Solto, fecha.
+#[allow(dead_code)] // só a janela usa
+pub struct MicTest {
+    meter: Arc<Mutex<Meter>>,
+    _stream: cpal::Stream,
+}
+
+#[allow(dead_code)] // só a janela usa
+impl MicTest {
+    /// Abre o microfone `id` (`None` é o padrão). `Err` traz o motivo em palavras de quem usa.
+    pub fn open(id: Option<&str>) -> Result<Self, String> {
+        struct Sink(Arc<Mutex<Meter>>);
+        impl device::Sink for Sink {
+            fn open(&self) -> bool {
+                true
+            }
+            fn frame(&mut self, frame: &mut [i16], _: Duration) {
+                self.0.lock().unwrap().push(frame);
+            }
+        }
+        let meter = Arc::new(Mutex::new(Meter::default()));
+        // Se ele parar, o nível só fica parado: não há sala para avisar.
+        let stream = device::listen(id, Sink(meter.clone()), Box::new(|| {}))?;
+        Ok(Self {
+            meter,
+            _stream: stream,
+        })
+    }
+
+    /// O nível da voz agora, de 0 a 1.
+    pub fn level(&self) -> f32 {
+        self.meter.lock().unwrap().level
+    }
+}
 
 /// Uma sala aberta. Soltar a `Session` sai da sala e fecha o áudio.
 pub struct Session {
@@ -198,11 +253,11 @@ impl Session {
 
     /// Como `join`, mas quem toca a mistura é `play`, no lugar da saída de som: o `peep-eco` mede
     /// assim o que chegaria ao alto-falante, sem fazer barulho. O que `play` devolve fica vivo
-    /// até a sessão acabar.
+    /// até a saída trocar ou a sessão acabar.
     pub(crate) fn start(
         join: Join,
         options: Options,
-        play: impl FnOnce(Render, Lost) -> Result<Box<dyn Send>, String> + Send + 'static,
+        play: impl FnMut(Option<&str>, Render, Lost) -> Result<Box<dyn Send>, String> + Send + 'static,
     ) -> Self {
         let (commands, inbox) = mpsc::unbounded_channel();
         let (outbox, data) = mpsc::unbounded_channel();
@@ -218,10 +273,9 @@ impl Session {
             media_error: None,
         });
         RUNTIME.spawn(async move {
-            let mut engine = Engine::new(state, &options);
-            engine.saved = options.volumes;
-            engine.saved_streams = options.stream_volumes;
-            let reason = engine.run(join, options.mic, play, inbox, outbox).await;
+            let (faults, lost) = mpsc::unbounded_channel();
+            let mut engine = Engine::new(state, options, Box::new(play), faults);
+            let reason = engine.run(join, inbox, outbox, lost).await;
             engine.state.send_modify(|snapshot| {
                 snapshot.link = Link::Closed(reason);
                 snapshot.members.clear();
@@ -251,6 +305,22 @@ impl Session {
 
     pub fn set_deafened(&self, deafened: bool) {
         self.commands.send(Command::Deafened(deafened)).ok();
+    }
+
+    /// Troca o microfone (`None` é o padrão) sem sair da sala. Com o tom de teste não faz nada.
+    #[allow(dead_code)] // o peep-eco só usa o tom
+    pub fn set_mic(&self, id: Option<String>) {
+        self.commands.send(Command::Mic(id)).ok();
+    }
+
+    /// Troca a saída de som (`None` é a padrão) sem sair da sala.
+    pub fn set_output(&self, id: Option<String>) {
+        self.commands.send(Command::Output(id)).ok();
+    }
+
+    /// Liga ou desliga a supressão de ruído "Leve" sem sair da sala.
+    pub fn set_denoise(&self, on: bool) {
+        self.commands.send(Command::Denoise(on)).ok();
     }
 
     /// Volume com que `identity` toca aqui, de 0 a 2.
@@ -411,12 +481,27 @@ struct Engine {
     published: Published,
     /// Onde a câmera põe a minha própria imagem, quando a janela mostra.
     preview: Preview,
+    mic: MicSource,
+    output: Option<String>,
+    play: Play,
+    /// Por onde os dispositivos avisam que pararam.
+    faults: mpsc::UnboundedSender<Fault>,
+    /// Os dispositivos abrem quando a sala conecta. Soltos, fecham.
+    live: bool,
+    microphone: Option<cpal::Stream>,
+    speaker: Option<Box<dyn Send>>,
 }
 
 impl Engine {
-    fn new(state: watch::Sender<Snapshot>, options: &Options) -> Self {
-        let audio = Arc::new(Audio::new(options.mic == MicSource::Default));
+    fn new(
+        state: watch::Sender<Snapshot>,
+        options: Options,
+        play: Play,
+        faults: mpsc::UnboundedSender<Fault>,
+    ) -> Self {
+        let audio = Arc::new(Audio::new(matches!(options.mic, MicSource::Device(_))));
         audio.mixer.lock().unwrap().set_deafened(options.deafened);
+        audio.set_denoise(options.denoise);
         let track = LocalAudioTrack::create_audio_track(
             "microfone",
             RtcAudioSource::Native(audio.source()),
@@ -426,15 +511,57 @@ impl Engine {
             audio,
             track,
             volumes: HashMap::new(),
-            saved: HashMap::new(),
+            saved: options.volumes,
             stream_volumes: HashMap::new(),
-            saved_streams: HashMap::new(),
+            saved_streams: options.stream_volumes,
             watching: HashMap::new(),
             published: Published::default(),
             preview: Preview::default(),
+            mic: options.mic,
+            output: options.output,
+            play,
+            faults,
+            live: false,
+            microphone: None,
+            speaker: None,
         };
         engine.sync_mic();
         engine
+    }
+
+    fn alarm(&self, fault: Fault) -> Lost {
+        let faults = self.faults.clone();
+        Box::new(move || {
+            faults.send(fault).ok();
+        })
+    }
+
+    /// Abre o microfone escolhido, fechando antes o que estava aberto. O tom não abre nada.
+    fn open_mic(&mut self) {
+        self.microphone = None;
+        let MicSource::Device(id) = &self.mic else {
+            return;
+        };
+        match device::capture(id.as_deref(), self.audio.clone(), self.alarm(Fault::Mic)) {
+            Ok(stream) => {
+                self.microphone = Some(stream);
+                self.state.send_modify(|snapshot| snapshot.mic_error = None);
+                self.sync_mic();
+            }
+            Err(why) => self.mic_failed(&why),
+        }
+    }
+
+    /// Abre a saída de som escolhida, fechando antes a que estava aberta.
+    fn open_output(&mut self) {
+        self.speaker = None;
+        let audio = self.audio.clone();
+        let render: Render = Box::new(move |out, delay| audio.render(out, delay));
+        let lost = self.alarm(Fault::Output);
+        let opened = (self.play)(self.output.as_deref(), render, lost);
+        self.state
+            .send_modify(|snapshot| snapshot.output_error = opened.as_ref().err().cloned());
+        self.speaker = opened.ok();
     }
 
     /// O volume da voz (ou do som da tela, com `stream`) de uma pessoa: o que a janela pediu,
@@ -525,6 +652,26 @@ impl Engine {
                 }
                 return;
             }
+            // O tom de teste segue no lugar de qualquer microfone.
+            Command::Mic(_) if !matches!(self.mic, MicSource::Device(_)) => return,
+            Command::Mic(id) => {
+                self.mic = MicSource::Device(id);
+                if self.live {
+                    self.open_mic();
+                }
+                return;
+            }
+            Command::Output(id) => {
+                self.output = id;
+                if self.live {
+                    self.open_output();
+                }
+                return;
+            }
+            Command::Denoise(on) => {
+                self.audio.set_denoise(on);
+                return;
+            }
             // Na sala, `live` manda antes de chegar aqui.
             Command::Publish(..) => {
                 log::warn!("mensagem de dados descartada: a sala ainda não conectou");
@@ -544,10 +691,9 @@ impl Engine {
     async fn run(
         &mut self,
         join: Join,
-        mic: MicSource,
-        play: impl FnOnce(Render, Lost) -> Result<Box<dyn Send>, String>,
         mut commands: mpsc::UnboundedReceiver<Command>,
         data: mpsc::UnboundedSender<Data>,
+        lost: mpsc::UnboundedReceiver<Fault>,
     ) -> Option<String> {
         let mut options = RoomOptions::default();
         // Vídeo só de quem a janela mostra: `reconcile` assina o resto à mão.
@@ -567,23 +713,24 @@ impl Engine {
                 command = commands.recv() => self.apply(command?),
             }
         };
-        let reason = self
-            .live(&room, events, mic, play, &mut commands, data)
-            .await;
+        let reason = self.live(&room, events, &mut commands, data, lost).await;
+        // Os dispositivos fecham antes da sala.
+        self.live = false;
+        self.microphone = None;
+        self.speaker = None;
         // Quando foi o servidor que derrubou, a sala já fechou e isto não faz nada.
         room.close().await.ok();
         reason
     }
 
-    /// Da conexão pronta até a sessão acabar. O áudio aberto aqui fecha na saída.
+    /// Da conexão pronta até a sessão acabar. Os dispositivos abrem aqui.
     async fn live(
         &mut self,
         room: &Room,
         mut events: mpsc::UnboundedReceiver<RoomEvent>,
-        mic: MicSource,
-        play: impl FnOnce(Render, Lost) -> Result<Box<dyn Send>, String>,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         data: mpsc::UnboundedSender<Data>,
+        mut lost: mpsc::UnboundedReceiver<Fault>,
     ) -> Option<String> {
         // A lista antes do "conectado": a janela não pode ver a sala conectada e vazia, senão
         // quem já estava toca o som de quem entra.
@@ -593,32 +740,13 @@ impl Engine {
         self.state
             .send_modify(|snapshot| snapshot.link = Link::Connected);
 
-        let (faults, mut lost) = mpsc::unbounded_channel();
-        let alarm = |fault: Fault| -> Lost {
-            let faults = faults.clone();
-            Box::new(move || {
-                faults.send(fault).ok();
-            })
+        let mut tone = match self.mic {
+            MicSource::Tone(hz) => Some(Tone::new(hz)),
+            MicSource::Device(_) => None,
         };
-        let mut tone = None;
-        let mut microphone = None;
-        match mic {
-            MicSource::Tone(hz) => tone = Some(Tone::new(hz)),
-            MicSource::Default => match device::capture(self.audio.clone(), alarm(Fault::Mic)) {
-                Ok(stream) => microphone = Some(stream),
-                Err(why) => self.mic_failed(&why),
-            },
-        }
-        let audio = self.audio.clone();
-        let render: Render = Box::new(move |out, delay| audio.render(out, delay));
-        let mut output = match play(render, alarm(Fault::Output)) {
-            Ok(output) => Some(output),
-            Err(why) => {
-                self.state
-                    .send_modify(|snapshot| snapshot.output_error = Some(why));
-                None
-            }
-        };
+        self.live = true;
+        self.open_mic();
+        self.open_output();
 
         let options = TrackPublishOptions {
             source: TrackSource::Microphone,
@@ -650,7 +778,7 @@ impl Engine {
         };
         if let Err(error) = published {
             log::warn!("publicação do microfone: {error}");
-            drop(microphone.take());
+            self.microphone = None;
             self.mic_failed("Não deu para publicar o microfone nesta sala.");
         }
 
@@ -729,11 +857,11 @@ impl Engine {
                 },
                 Some(fault) = lost.recv() => match fault {
                     Fault::Mic => {
-                        drop(microphone.take());
+                        self.microphone = None;
                         self.mic_failed("O microfone parou de responder.");
                     }
                     Fault::Output => {
-                        drop(output.take());
+                        self.speaker = None;
                         self.state.send_modify(|snapshot| {
                             snapshot.output_error = Some("A saída de som parou de responder.".to_owned())
                         });

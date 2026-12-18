@@ -1,0 +1,714 @@
+//! Configurações: página por cima da janela, com voz e vídeo, notificações, servidores e atalhos.
+
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _,
+    StyledExt as _, h_flex, v_flex,
+};
+use gpui_kit::{
+    AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
+};
+
+use super::{CloseSettings, Peep, SETTINGS_CONTEXT};
+use crate::api;
+use crate::config::{Noise, normalize_url, sends_key_in_clear};
+use crate::platform::{self, autostart};
+use crate::room::{self, MicTest};
+use crate::theme;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Section {
+    Voice,
+    Notifications,
+    Servers,
+    Shortcuts,
+}
+
+impl Section {
+    const ALL: [Self; 4] = [
+        Self::Voice,
+        Self::Notifications,
+        Self::Servers,
+        Self::Shortcuts,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Voice => "Voz e vídeo",
+            Self::Notifications => "Notificações",
+            Self::Servers => "Servidores",
+            Self::Shortcuts => "Atalhos",
+        }
+    }
+}
+
+/// Um microfone ou saída de som no seletor. `None` é o padrão do sistema.
+#[derive(Clone)]
+pub struct Device {
+    id: Option<String>,
+    name: SharedString,
+}
+
+impl SelectItem for Device {
+    type Value = Option<String>;
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.id
+    }
+}
+
+type Devices = SelectState<Vec<Device>>;
+
+/// Os dispositivos de um lado, com o padrão do sistema primeiro, e qual está escolhido. Um
+/// dispositivo salvo que sumiu mostra o padrão, que é o que o motor abre no lugar dele.
+fn devices(input: bool, saved: &Option<String>) -> (Vec<Device>, IndexPath) {
+    let default = Device {
+        id: None,
+        name: "Padrão do sistema".into(),
+    };
+    let found = room::devices(input).into_iter().map(|choice| Device {
+        id: Some(choice.id),
+        name: choice.name.into(),
+    });
+    let list: Vec<_> = std::iter::once(default).chain(found).collect();
+    let row = list
+        .iter()
+        .position(|device| &device.id == saved)
+        .unwrap_or(0);
+    (list, IndexPath::new(row))
+}
+
+/// Os atalhos que o app tem de verdade (`main.rs` e o campo do chat).
+const SHORTCUTS: [(&str, &str); 5] = [
+    ("Ctrl B", "Recolher ou abrir a lateral"),
+    ("Ctrl Q", "Fechar o Peep"),
+    ("Enter", "Enviar a mensagem do chat"),
+    ("Shift Enter", "Nova linha no chat"),
+    ("Esc", "Fechar as configurações"),
+];
+
+/// As Configurações abertas. Os campos são da janela em que nasceram.
+pub struct Settings {
+    pub section: Section,
+    pub focus: FocusHandle,
+    mic: Entity<Devices>,
+    output: Entity<Devices>,
+    address: Entity<InputState>,
+    key: Entity<InputState>,
+    error: Option<&'static str>,
+    adding: Option<Task<()>>,
+    /// O microfone aberto só para o teste: fora da sala, com Voz e vídeo na tela.
+    test: Option<Result<MicTest, String>>,
+    /// Redesenha o teste do microfone e abre ou fecha a captura dele.
+    _tick: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Peep {
+    pub(super) fn open_settings(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(settings) = &mut self.settings {
+            settings.section = section;
+            return cx.notify();
+        }
+        let select =
+            |input: bool, saved: &Option<String>, window: &mut Window, cx: &mut Context<Self>| {
+                let (list, row) = devices(input, saved);
+                cx.new(|cx| SelectState::new(list, Some(row), window, cx))
+            };
+        let mic = select(true, &self.config.mic, window, cx);
+        let output = select(false, &self.config.output, window, cx);
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder("peep.exemplo.com"));
+        let key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Chave de acesso")
+        });
+        let on_enter = |this: &mut Self,
+                        _: &Entity<InputState>,
+                        event: &InputEvent,
+                        window: &mut Window,
+                        cx: &mut Context<Self>| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.add_server(window, cx);
+            }
+        };
+        let subscriptions = vec![
+            cx.subscribe(&mic, |this, _, event: &SelectEvent<Vec<Device>>, cx| {
+                let SelectEvent::Confirm(Some(id)) = event else {
+                    return;
+                };
+                this.config.mic = id.clone();
+                if let Some(session) = this.session() {
+                    session.set_mic(id.clone());
+                }
+                // O teste reabre com o microfone novo.
+                if let Some(settings) = &mut this.settings {
+                    settings.test = None;
+                }
+                this.save_soon(cx);
+            }),
+            cx.subscribe(&output, |this, _, event: &SelectEvent<Vec<Device>>, cx| {
+                let SelectEvent::Confirm(Some(id)) = event else {
+                    return;
+                };
+                this.config.output = id.clone();
+                if let Some(session) = this.session() {
+                    session.set_output(id.clone());
+                }
+                this.save_soon(cx);
+            }),
+            cx.subscribe_in(&address, window, on_enter),
+            cx.subscribe_in(&key, window, on_enter),
+        ];
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.sync_test() {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.settings = Some(Settings {
+            section,
+            focus,
+            mic,
+            output,
+            address,
+            key,
+            error: None,
+            adding: None,
+            test: None,
+            _tick: tick,
+            _subscriptions: subscriptions,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn session(&self) -> Option<&room::Session> {
+        self.room.as_ref().and_then(|room| room.session.as_ref())
+    }
+
+    /// Abre o teste do microfone com Voz e vídeo na tela e fora da sala; fecha nos outros casos.
+    /// Numa sala o nível vem do motor, sem abrir outra captura. Devolve se a seção precisa ser
+    /// redesenhada.
+    fn sync_test(&mut self) -> bool {
+        let in_room = self.room.is_some();
+        let Some(settings) = &mut self.settings else {
+            return false;
+        };
+        let voice = settings.section == Section::Voice;
+        if !voice || in_room {
+            settings.test = None;
+        } else if settings.test.is_none() {
+            settings.test = Some(MicTest::open(self.config.mic.as_deref()));
+        }
+        voice
+    }
+
+    fn set_noise(&mut self, noise: Noise, cx: &mut Context<Self>) {
+        self.config.noise = noise;
+        if let Some(session) = self.session() {
+            session.set_denoise(noise != Noise::Off);
+        }
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    fn set_sounds(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.config.sounds = on;
+        platform::sounds::set_enabled(on);
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.config.notifications = on;
+        platform::set_notify(on);
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    /// Torna atual outro servidor salvo. A sala aberta era do anterior e fecha.
+    pub(super) fn switch_server(&mut self, api_url: &str, cx: &mut Context<Self>) {
+        if !self.config.switch_server(api_url) {
+            return;
+        }
+        self.leave(None, cx);
+        self.save_soon(cx);
+        self.poll(cx);
+    }
+
+    fn remove_server(&mut self, api_url: &str, cx: &mut Context<Self>) {
+        self.config.remove_server(api_url);
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    /// Testa o endereço e a chave digitados, como Conectar faz, e guarda o servidor na lista.
+    fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        if settings.adding.is_some() {
+            return;
+        }
+        let url = normalize_url(&settings.address.read(cx).value());
+        let key = settings.key.read(cx).value().trim().to_string();
+        settings.error = if url.is_empty() || key.is_empty() {
+            Some("Preencha o endereço e a chave")
+        } else if sends_key_in_clear(&url) {
+            Some("Sem https, só servidor nesta máquina")
+        } else {
+            None
+        };
+        if settings.error.is_some() {
+            return cx.notify();
+        }
+        settings.adding = Some(cx.spawn_in(window, async move |this, cx| {
+            let answer = api::rooms(url.clone(), key.clone()).await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(settings) = &mut this.settings else {
+                    return;
+                };
+                settings.adding = None;
+                match answer {
+                    Ok(server) => {
+                        for input in [&settings.address, &settings.key] {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        this.config.add_server(url, key, &server.name);
+                        this.save_soon(cx);
+                    }
+                    Err(api::Error::Key) => settings.error = Some("Chave recusada"),
+                    Err(api::Error::Offline | api::Error::Missing) => {
+                        settings.error = Some("Servidor não respondeu")
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn settings_page(
+        &self,
+        settings: &Settings,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let body = match settings.section {
+            Section::Voice => self.voice(settings, cx),
+            Section::Notifications => self.notifications(cx),
+            Section::Servers => self.servers(settings, cx),
+            Section::Shortcuts => shortcuts(),
+        };
+        let theme = cx.theme();
+        let (muted, line, sidebar) = (theme.muted_foreground, theme.sidebar_border, theme.sidebar);
+        let nav = Section::ALL.map(|section| {
+            Button::new(SharedString::from(format!("secao-{section:?}")))
+                .ghost()
+                .selected(section == settings.section)
+                .w_full()
+                .h(px(40.))
+                .px_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_left()
+                        .text_size(px(16.))
+                        .when(section == settings.section, |label| label.font_semibold())
+                        .child(section.title()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(settings) = &mut this.settings {
+                        settings.section = section;
+                    }
+                    cx.notify();
+                }))
+        });
+        h_flex()
+            .id("configuracoes")
+            .key_context(SETTINGS_CONTEXT)
+            .track_focus(&settings.focus)
+            .on_action(
+                cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
+            )
+            .size_full()
+            .child(
+                v_flex()
+                    .w(px(300.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .px_4()
+                    .pt(px(40.))
+                    .pb_6()
+                    .gap_1()
+                    .bg(sidebar)
+                    .border_r_1()
+                    .border_color(line)
+                    .child(
+                        div()
+                            .px_4()
+                            .pb_2()
+                            .text_size(px(13.))
+                            .font_semibold()
+                            .text_color(muted)
+                            .child("Configurações"),
+                    )
+                    .children(nav)
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .px_4()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(concat!("Peep ", env!("CARGO_PKG_VERSION"))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("secao")
+                    .flex_1()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .max_w(px(880.))
+                            .pl(px(52.))
+                            .pr(px(68.))
+                            .pt(px(40.))
+                            .pb_8()
+                            .gap(px(36.))
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .text_size(px(24.))
+                                            .font_bold()
+                                            .child(settings.section.title()),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                Button::new("fechar-configuracoes")
+                                                    .ghost()
+                                                    .icon(Icon::new(IconName::X))
+                                                    .tooltip("Fechar")
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.close_settings(window, cx)
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(muted)
+                                                    .child("Esc"),
+                                            ),
+                                    ),
+                            )
+                            .child(body),
+                    ),
+            )
+    }
+
+    /// Microfone e saída, o teste do microfone e a supressão de ruído. A câmera entra embaixo.
+    fn voice(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let level = match (&self.room, &settings.test) {
+            // Numa sala, o nível que o motor já mede.
+            (Some(room), _) => room
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.members.first())
+                .map_or(0., |me| me.level),
+            (None, Some(Ok(test))) => test.level(),
+            _ => 0.,
+        };
+        let test_error = match &settings.test {
+            Some(Err(why)) if self.room.is_none() => Some(SharedString::from(why.clone())),
+            _ => None,
+        };
+        let noise = |id: &'static str, label: &'static str, value: Noise| {
+            let active = self.config.noise == value;
+            Button::new(id)
+                .outline()
+                .w(px(164.))
+                .h(px(44.))
+                .px_4()
+                .bg(rgb(theme::SURFACE))
+                .when(active, |button| button.border_2().border_color(theme.ring))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_left()
+                        .text_size(px(16.))
+                        .when(active, |label| label.font_semibold())
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_noise(value, cx)))
+        };
+        v_flex()
+            .gap(px(36.))
+            .child(
+                h_flex()
+                    .gap(px(40.))
+                    .child(
+                        field("Microfone", muted(cx))
+                            .flex_1()
+                            .child(Select::new(&settings.mic).large().menu_width(px(360.))),
+                    )
+                    .child(
+                        field("Saída", muted(cx))
+                            .flex_1()
+                            .child(Select::new(&settings.output).large().menu_width(px(360.))),
+                    ),
+            )
+            .child(
+                field("Teste do microfone", muted(cx))
+                    .child(
+                        div()
+                            .h(px(10.))
+                            .w_full()
+                            .rounded_full()
+                            .bg(rgb(theme::HOVER))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(level.clamp(0., 1.)))
+                                    .rounded_full()
+                                    .bg(rgb(theme::SPEAKING)),
+                            ),
+                    )
+                    .when_some(test_error, |field, why| {
+                        field.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(rgb(theme::WARNING))
+                                .child(why),
+                        )
+                    }),
+            )
+            .child(
+                field("Supressão de ruído", muted(cx)).child(
+                    h_flex()
+                        .gap(px(10.))
+                        // Sem modelo forte que rode bem em tempo real ainda.
+                        .child(
+                            noise("ruido-forte", "Forte", Noise::Strong)
+                                .disabled(true)
+                                .tooltip("Em breve"),
+                        )
+                        .child(noise("ruido-leve", "Leve", Noise::Light))
+                        .child(noise("ruido-desligado", "Desligada", Noise::Off)),
+                ),
+            )
+    }
+
+    fn notifications(&self, cx: &mut Context<Self>) -> Div {
+        let muted = muted(cx);
+        let row = |label: &'static str, switch: Switch| {
+            h_flex()
+                .h(px(52.))
+                .px_4()
+                .rounded(px(8.))
+                .bg(rgb(theme::SURFACE))
+                .justify_between()
+                .child(div().text_size(px(15.)).child(label))
+                .child(switch.accessibility_label(label))
+        };
+        v_flex()
+            .gap(px(36.))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(row(
+                        "Sons",
+                        Switch::new("sons").checked(self.config.sounds).on_click(
+                            cx.listener(|this, on: &bool, _, cx| this.set_sounds(*on, cx)),
+                        ),
+                    ))
+                    .child(row(
+                        "Avisos do sistema",
+                        Switch::new("avisos")
+                            .checked(self.config.notifications)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.set_notifications(*on, cx)
+                            })),
+                    )),
+            )
+            .child(
+                field("App", muted).child(row(
+                    "Iniciar com o sistema",
+                    // Lido do disco: a bandeja muda o mesmo estado.
+                    Switch::new("iniciar")
+                        .checked(autostart::enabled())
+                        .on_click(cx.listener(|_, _: &bool, _, cx| {
+                            crate::toggle_autostart(cx);
+                            cx.notify();
+                        })),
+                )),
+            )
+    }
+
+    fn servers(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let rows: Vec<_> = self
+            .config
+            .servers
+            .iter()
+            .map(|server| {
+                let current = self.config.is_current(&server.api_url);
+                let url = server.api_url.clone();
+                let id = |what: &str| SharedString::from(format!("{what}-{}", server.api_url));
+                h_flex()
+                    .h(px(60.))
+                    .px_4()
+                    .gap_3()
+                    .rounded(px(8.))
+                    .bg(rgb(theme::SURFACE))
+                    .when(current, |row| row.border_2().border_color(theme.ring))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(15.))
+                                    .font_semibold()
+                                    .child(SharedString::from(server.label().to_string())),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(muted)
+                                    .child(SharedString::from(server.api_url.clone())),
+                            ),
+                    )
+                    .map(|row| {
+                        if current {
+                            return row.child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_semibold()
+                                    .text_color(rgb(theme::SPEAKING))
+                                    .child("Atual"),
+                            );
+                        }
+                        let remove = url.clone();
+                        row.child(Button::new(id("usar")).outline().label("Trocar").on_click(
+                            cx.listener(move |this, _, _, cx| this.switch_server(&url, cx)),
+                        ))
+                        .child(
+                            Button::new(id("remover"))
+                                .ghost()
+                                .icon(Icon::new(IconName::Trash))
+                                .tooltip("Remover")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_server(&remove, cx)
+                                })),
+                        )
+                    })
+            })
+            .collect();
+        v_flex()
+            .gap(px(36.))
+            .child(v_flex().gap_2().children(rows))
+            .child(
+                field("Adicionar servidor", muted)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Input::new(&settings.address).large()))
+                            .child(div().flex_1().child(Input::new(&settings.key).large()))
+                            .child(
+                                Button::new("adicionar-servidor")
+                                    .primary()
+                                    .large()
+                                    .label("Adicionar")
+                                    .loading(settings.adding.is_some())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_server(window, cx)
+                                    })),
+                            ),
+                    )
+                    .when_some(settings.error, |field, error| {
+                        field.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(rgb(theme::LIVE))
+                                .child(error),
+                        )
+                    }),
+            )
+    }
+}
+
+fn muted(cx: &Context<Peep>) -> gpui_kit::Hsla {
+    cx.theme().muted_foreground
+}
+
+/// Um bloco com o rótulo em cima.
+fn field(label: &'static str, muted: gpui_kit::Hsla) -> Div {
+    v_flex().gap(px(10.)).child(
+        div()
+            .text_size(px(15.))
+            .font_semibold()
+            .text_color(muted)
+            .child(label),
+    )
+}
+
+fn shortcuts() -> Div {
+    v_flex().gap_2().children(SHORTCUTS.map(|(keys, what)| {
+        h_flex()
+            .h(px(48.))
+            .px_4()
+            .rounded(px(8.))
+            .bg(rgb(theme::SURFACE))
+            .justify_between()
+            .child(div().text_size(px(15.)).child(what))
+            .child(h_flex().gap_1().children(keys.split(' ').map(Kbd::label)))
+    }))
+}

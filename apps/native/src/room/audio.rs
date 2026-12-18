@@ -11,6 +11,7 @@ use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::native::apm::AudioProcessingModule;
+use nnnoiseless::DenoiseState;
 
 /// Tudo aqui é mono na taxa do WebRTC.
 pub const RATE: u32 = 48_000;
@@ -204,6 +205,30 @@ impl Mixer {
     }
 }
 
+/// Supressão de ruído "Leve": a rede do RNNoise, que trabalha em quadros de 10 ms a 48 kHz, com
+/// as amostras em f32 na escala do i16.
+pub struct Denoise(Box<DenoiseState<'static>>);
+
+impl Default for Denoise {
+    fn default() -> Self {
+        Self(DenoiseState::new())
+    }
+}
+
+impl Denoise {
+    pub fn process(&mut self, frame: &mut [i16]) {
+        let mut input = [0.0; FRAME];
+        let mut output = [0.0; FRAME];
+        for (input, &sample) in input.iter_mut().zip(&*frame) {
+            *input = sample as f32;
+        }
+        self.0.process_frame(&mut output, &input);
+        for (sample, &output) in frame.iter_mut().zip(&output) {
+            *sample = output.clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        }
+    }
+}
+
 /// O áudio de uma sessão, dividido entre o motor e as threads do microfone e da saída de som.
 pub struct Audio {
     pub mixer: Mutex<Mixer>,
@@ -211,6 +236,8 @@ pub struct Audio {
     /// O `AudioSourceOptions` da fonte não faz isso: o WebRTC só trata o áudio que ele mesmo
     /// capta, e aqui quem capta é o app. `None` com o tom de teste, que não tem o que tratar.
     apm: Option<Mutex<AudioProcessingModule>>,
+    /// `Some` com a supressão "Leve" ligada. Vem antes do processamento do WebRTC.
+    denoise: Mutex<Option<Denoise>>,
     source: NativeAudioSource,
     /// Microfone aberto: nem mudo, nem com o som desligado, nem sem dispositivo.
     open: AtomicBool,
@@ -224,6 +251,7 @@ impl Audio {
         Self {
             mixer: Mutex::default(),
             apm: processed.then(|| Mutex::new(AudioProcessingModule::new(true, true, true, true))),
+            denoise: Mutex::default(),
             // Fila zero: cada quadro vai direto para o codificador, no ritmo do microfone.
             source: NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 0),
             open: AtomicBool::new(false),
@@ -238,6 +266,13 @@ impl Audio {
 
     pub fn is_open(&self) -> bool {
         self.open.load(Relaxed)
+    }
+
+    /// Liga ou desliga a supressão de ruído "Leve", valendo já no próximo quadro.
+    pub fn set_denoise(&self, on: bool) {
+        // Criado e solto fora da trava: a thread do microfone não espera por isso.
+        let fresh = on.then(Denoise::default);
+        let _old = std::mem::replace(&mut *self.denoise.lock().unwrap(), fresh);
     }
 
     pub fn set_open(&self, open: bool) {
@@ -260,6 +295,9 @@ impl Audio {
     pub fn capture(&self, frame: &mut [i16], delay: Duration) {
         if !self.open.load(Relaxed) {
             return;
+        }
+        if let Some(denoise) = &mut *self.denoise.lock().unwrap() {
+            denoise.process(frame);
         }
         if let Some(apm) = &self.apm {
             let mut apm = apm.lock().unwrap();
@@ -315,6 +353,33 @@ mod tests {
         let mut out = [0; FRAME];
         mixer.mix(&mut out);
         out
+    }
+
+    #[test]
+    fn light_noise_suppression_quiets_a_steady_hum() {
+        // Zumbido de ventilador: ruído de um gerador fixo (o teste dá sempre o mesmo), com os
+        // agudos cortados.
+        let (mut seed, mut low) = (1u32, 0f32);
+        let mut hum = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            low = 0.97 * low + 0.03 * ((seed >> 16) as i16 / 8) as f32;
+            (low * 4.0) as i16
+        };
+        let mut denoise = Denoise::default();
+        let (mut before, mut after) = (0f64, 0f64);
+        for index in 0..200 {
+            let mut frame: [i16; FRAME] = std::array::from_fn(|_| hum());
+            let power = |frame: &[i16]| frame.iter().map(|&s| (s as f64).powi(2)).sum::<f64>();
+            let input = power(&frame);
+            denoise.process(&mut frame);
+            // A rede leva um tempo para aprender o ruído: só o último segundo conta.
+            if index >= 100 {
+                before += input;
+                after += power(&frame);
+            }
+        }
+        let quieter = 10.0 * (before / after).log10();
+        assert!(quieter > 20.0, "só {quieter:.1} dB mais baixo");
     }
 
     #[test]

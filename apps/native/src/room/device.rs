@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 use cpal::{
-    Device, ErrorKind, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    Device, DeviceId, ErrorKind, FromSample, Host, Sample, SampleFormat, SizedSample, Stream,
+    StreamConfig,
 };
 use livekit::webrtc::native::audio_resampler::AudioResampler;
 
@@ -160,10 +161,17 @@ fn unsupported(format: SampleFormat) -> cpal::Error {
     )
 }
 
+/// O que recebe o microfone: `open` diz se ele quer quadros (fechado, nem converte: o que o
+/// microfone capta morre ali) e `sink` recebe cada quadro de 10 ms com o tempo desde a captura.
+pub trait Sink: Send + 'static {
+    fn open(&self) -> bool;
+    fn frame(&mut self, frame: &mut [i16], delay: Duration);
+}
+
 fn input<T>(
     device: &Device,
     config: StreamConfig,
-    audio: Arc<Audio>,
+    mut sink: impl Sink,
     lost: Lost,
 ) -> Result<Stream, cpal::Error>
 where
@@ -176,9 +184,8 @@ where
         move |data: &[T], info: &cpal::InputCallbackInfo| {
             let timestamp = info.timestamp();
             let delay = timestamp.callback.duration_since(timestamp.capture);
-            // Fechado, nem converte: o que o microfone capta morre aqui.
-            if audio.is_open() {
-                framer.feed(data, |frame| audio.capture(frame, delay));
+            if sink.open() {
+                framer.feed(data, |frame| sink.frame(frame, delay));
             }
         },
         watch(lost),
@@ -207,25 +214,33 @@ where
     )
 }
 
-fn open_input(audio: Arc<Audio>, lost: Lost) -> Result<Stream, cpal::Error> {
-    let device = cpal::default_host()
-        .default_input_device()
-        .ok_or(ErrorKind::DeviceNotAvailable)?;
+/// O dispositivo `id` (como `inputs` e `outputs` devolvem); sem ele, ou se ele sumiu, o padrão
+/// do sistema.
+fn pick(host: &Host, id: Option<&str>, default: Option<Device>) -> Option<Device> {
+    id.and_then(|id| id.parse::<DeviceId>().ok())
+        .and_then(|id| host.device_by_id(&id))
+        .or(default)
+}
+
+fn open_input(id: Option<&str>, sink: impl Sink, lost: Lost) -> Result<Stream, cpal::Error> {
+    let host = cpal::default_host();
+    let device =
+        pick(&host, id, host.default_input_device()).ok_or(ErrorKind::DeviceNotAvailable)?;
     let (config, format) = usable(device.default_input_config()?)?;
     let stream = match format {
-        SampleFormat::F32 => input::<f32>(&device, config, audio, lost),
-        SampleFormat::I16 => input::<i16>(&device, config, audio, lost),
-        SampleFormat::I32 => input::<i32>(&device, config, audio, lost),
+        SampleFormat::F32 => input::<f32>(&device, config, sink, lost),
+        SampleFormat::I16 => input::<i16>(&device, config, sink, lost),
+        SampleFormat::I32 => input::<i32>(&device, config, sink, lost),
         other => Err(unsupported(other)),
     }?;
     stream.play()?;
     Ok(stream)
 }
 
-fn open_output(render: Render, lost: Lost) -> Result<Stream, cpal::Error> {
-    let device = cpal::default_host()
-        .default_output_device()
-        .ok_or(ErrorKind::DeviceNotAvailable)?;
+fn open_output(id: Option<&str>, render: Render, lost: Lost) -> Result<Stream, cpal::Error> {
+    let host = cpal::default_host();
+    let device =
+        pick(&host, id, host.default_output_device()).ok_or(ErrorKind::DeviceNotAvailable)?;
     let (config, format) = usable(device.default_output_config()?)?;
     let stream = match format {
         SampleFormat::F32 => output::<f32>(&device, config, render, lost),
@@ -247,17 +262,32 @@ fn explain(what: &str, none: &str, error: cpal::Error) -> String {
     }
 }
 
-/// Abre o microfone padrão, que passa a mandar o que capta para `audio`. Soltar o que volta
-/// fecha o microfone.
-pub fn capture(audio: Arc<Audio>, lost: Lost) -> Result<Stream, String> {
-    open_input(audio, lost)
+/// Abre o microfone `id` (`None` é o padrão), que passa a mandar os quadros para `sink`. Soltar
+/// o que volta fecha o microfone.
+pub fn listen(id: Option<&str>, sink: impl Sink, lost: Lost) -> Result<Stream, String> {
+    open_input(id, sink, lost)
         .map_err(|error| explain("o microfone", "Nenhum microfone encontrado.", error))
 }
 
-/// Abre a saída de som padrão, que passa a puxar a mistura de `render`. Soltar o que volta
-/// fecha a saída.
-pub fn play(render: Render, lost: Lost) -> Result<Box<dyn Send>, String> {
-    match open_output(render, lost) {
+/// Abre o microfone `id` para a sessão: o que ele capta vai para `audio`.
+pub fn capture(id: Option<&str>, audio: Arc<Audio>, lost: Lost) -> Result<Stream, String> {
+    listen(id, audio, lost)
+}
+
+impl Sink for Arc<Audio> {
+    fn open(&self) -> bool {
+        self.is_open()
+    }
+
+    fn frame(&mut self, frame: &mut [i16], delay: Duration) {
+        self.capture(frame, delay);
+    }
+}
+
+/// Abre a saída de som `id` (`None` é a padrão), que passa a puxar a mistura de `render`.
+/// Soltar o que volta fecha a saída.
+pub fn play(id: Option<&str>, render: Render, lost: Lost) -> Result<Box<dyn Send>, String> {
+    match open_output(id, render, lost) {
         Ok(stream) => Ok(Box::new(stream)),
         Err(error) => Err(explain(
             "a saída de som",
@@ -265,6 +295,59 @@ pub fn play(render: Render, lost: Lost) -> Result<Box<dyn Send>, String> {
             error,
         )),
     }
+}
+
+/// Um microfone ou saída de som para escolher.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// Guardado na configuração e passado a `capture` e `play`.
+    pub id: String,
+    pub name: String,
+}
+
+/// Os microfones (`input`) ou as saídas de som, sem o padrão do sistema, que a janela mostra à
+/// parte. Só lista: nenhum dispositivo é aberto.
+pub fn devices(input: bool) -> Vec<Choice> {
+    let host = cpal::default_host();
+    let default = match input {
+        true => host.default_input_device(),
+        false => host.default_output_device(),
+    }
+    .and_then(|device| device.id().ok());
+    let Ok(devices) = host.devices() else {
+        return Vec::new();
+    };
+    let found = devices
+        .filter(|device| match input {
+            true => device.supports_input(),
+            false => device.supports_output(),
+        })
+        .filter_map(|device| {
+            let id = device.id().ok()?;
+            let about = device.description().ok()?;
+            let detail = about.extended().nth(1).map(str::to_owned);
+            (Some(&id) != default.as_ref())
+                .then(|| (id.to_string(), about.name().to_owned(), detail))
+        })
+        .collect();
+    named(found)
+}
+
+/// Dá a cada dispositivo um nome que só ele tem: o ALSA lista o mesmo cartão por vários caminhos,
+/// todos com o mesmo nome. Repetido, o nome ganha a segunda linha da descrição, ou o id.
+fn named(found: Vec<(String, String, Option<String>)>) -> Vec<Choice> {
+    let repeated = |name: &str| found.iter().filter(|(_, other, _)| other == name).count() > 1;
+    found
+        .iter()
+        .map(|(id, name, detail)| Choice {
+            id: id.clone(),
+            name: match (repeated(name), detail) {
+                (false, _) => name.clone(),
+                (true, Some(detail)) => format!("{name} ({detail})"),
+                (true, None) => format!("{name} ({id})"),
+            },
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -301,6 +384,21 @@ mod tests {
         let limit = (8000.0 * std::f32::consts::TAU * 1000.0 / rate as f32 * 1.1) as i32;
         let step = tail.windows(2).map(|w| (w[1] as i32 - w[0] as i32).abs());
         assert!(step.max().unwrap() <= limit, "salto entre amostras");
+    }
+
+    #[test]
+    fn repeated_device_names_get_told_apart() {
+        let found = vec![
+            ("alsa:mica".into(), "Mic A".into(), None),
+            (
+                "alsa:front:CARD=X".into(),
+                "Placa".into(),
+                Some("Frente".into()),
+            ),
+            ("alsa:hw:CARD=X".into(), "Placa".into(), None),
+        ];
+        let names: Vec<_> = named(found).into_iter().map(|choice| choice.name).collect();
+        assert_eq!(names, ["Mic A", "Placa (Frente)", "Placa (alsa:hw:CARD=X)"]);
     }
 
     #[test]

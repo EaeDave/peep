@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::transition;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::slider::Slider;
@@ -12,12 +13,12 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Anchor, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{Active, BAR, Face, Peep, RAIL, SIDEBAR, avatar, live_badge, tint};
+use super::{Active, BAR, Face, Peep, RAIL, SIDEBAR, Section, avatar, live_badge, tint};
 use crate::api::{self, Room};
 use crate::room::Link;
 use crate::theme;
@@ -76,12 +77,53 @@ impl Peep {
                     .into_any_element()
             }
         };
-        // Botão de verdade: entra no Tab e abre com Enter.
+        // Botão de verdade: entra no Tab e abre com Enter. O menu troca entre os servidores
+        // salvos e põe o botão dentro de outro elemento: a altura vem escrita, sem a borda.
         let server = Button::new("servidor")
             .ghost()
-            .size_full()
-            .rounded_none()
-            .on_click(cx.listener(|this, _, window, cx| this.open_connect(window, cx)));
+            .w_full()
+            .h(BAR - px(1.))
+            .rounded_none();
+        let saved: Vec<_> = self
+            .config
+            .servers
+            .iter()
+            .map(|saved| {
+                let current = self.config.is_current(&saved.api_url);
+                (saved.api_url.clone(), saved.label().to_string(), current)
+            })
+            .collect();
+        let peep = cx.entity().downgrade();
+        let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let item =
+                |label: &'static str, act: fn(&mut Peep, &mut Window, &mut Context<Peep>)| {
+                    let peep = peep.clone();
+                    PopupMenuItem::new(label).on_click(
+                        move |_, window: &mut Window, cx: &mut App| {
+                            peep.update(cx, |this, cx| act(this, window, cx)).ok();
+                        },
+                    )
+                };
+            let mut menu = menu.min_w(px(220.));
+            for (url, label, current) in &saved {
+                let (peep, url) = (peep.clone(), url.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(*current)
+                        .on_click(move |_, _: &mut Window, cx: &mut App| {
+                            peep.update(cx, |this, cx| this.switch_server(&url, cx))
+                                .ok();
+                        }),
+                );
+            }
+            menu.separator()
+                .item(item("Gerenciar servidores", |this, window, cx| {
+                    this.open_settings(Section::Servers, window, cx)
+                }))
+                .item(item("Conectar a um servidor", |this, window, cx| {
+                    this.open_connect(window, cx)
+                }))
+        };
         let create = Button::new("criar-sala")
             .ghost()
             .xsmall()
@@ -94,24 +136,27 @@ impl Peep {
             .bg(sidebar)
             .text_color(foreground)
             .child(
-                div()
+                v_flex()
                     .h(BAR)
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(line)
-                    .child(if rail {
-                        server.child(avatar(&name, px(30.)))
-                    } else {
-                        server.px_4().dropdown_caret(true).child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_left()
-                                .text_size(px(15.))
-                                .font_semibold()
-                                .child(name),
-                        )
-                    }),
+                    .child(
+                        if rail {
+                            server.child(avatar(&name, px(30.)))
+                        } else {
+                            server.px_4().dropdown_caret(true).child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_left()
+                                    .text_size(px(15.))
+                                    .font_semibold()
+                                    .child(name),
+                            )
+                        }
+                        .dropdown_menu(menu),
+                    ),
             )
             .child(
                 v_flex()
@@ -483,6 +528,14 @@ impl Peep {
             },
         ))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_deafened(cx)));
+        let gear = Button::new("configuracoes")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Settings))
+            .tooltip("Configurações")
+            .on_click(
+                cx.listener(|this, _, window, cx| this.open_settings(Section::Voice, window, cx)),
+            );
         let me = avatar(&self.config.name, px(30.));
         let panel = div().flex().flex_shrink_0().border_t_1().border_color(line);
         if rail {
@@ -493,6 +546,7 @@ impl Peep {
                 .py_2()
                 .child(mic)
                 .child(sound)
+                .child(gear)
                 .child(me);
         }
         panel
@@ -510,5 +564,6 @@ impl Peep {
             )
             .child(mic)
             .child(sound)
+            .child(gear)
     }
 }

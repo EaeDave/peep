@@ -31,6 +31,13 @@ pub enum Sound {
     SelfLeave,
 }
 
+/// Sons ligados nas Configurações.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
 /// Toca `sound` sem esperar.
 pub fn play(sound: Sound) {
     start(sound, None);
@@ -44,6 +51,10 @@ pub async fn play_and_wait(sound: Sound) {
 }
 
 fn start(sound: Sound, done: Option<oneshot::Sender<()>>) {
+    // Solto, o `done` libera quem espera.
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
     static PLAYER: LazyLock<Sender<Voice>> = LazyLock::new(|| {
         let (sender, receiver) = mpsc::channel();
         if let Err(error) = thread::Builder::new()

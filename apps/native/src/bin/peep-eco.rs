@@ -97,19 +97,21 @@ async fn join(code: &str, name: &str) -> Result<Join> {
 struct Ear {
     /// A mistura, em quadros de 10 ms.
     heard: mpsc::UnboundedReceiver<Vec<i16>>,
-    /// O aviso de "a saída parou", para o teste disparar.
-    lost: mpsc::UnboundedReceiver<Lost>,
+    /// Cada saída que o motor abriu: a escolhida e o aviso de "a saída parou", para o teste
+    /// disparar.
+    lost: mpsc::UnboundedReceiver<(Option<String>, Lost)>,
 }
 
 /// O que o motor chama para abrir a saída de som.
-type Play = Box<dyn FnOnce(Render, Lost) -> Result<Box<dyn Send>, String> + Send>;
+type Play = Box<dyn FnMut(Option<&str>, Render, Lost) -> Result<Box<dyn Send>, String> + Send>;
 
 /// No lugar da saída de som: puxa a mistura no ritmo de um alto-falante e entrega ao `Ear`.
 fn tap() -> (Play, Ear) {
     let (hearing, heard) = mpsc::unbounded_channel();
     let (losing, lost) = mpsc::unbounded_channel();
-    let play = move |mut render: Render, lost: Lost| {
-        losing.send(lost).ok();
+    let play = move |id: Option<&str>, mut render: Render, lost: Lost| {
+        losing.send((id.map(str::to_owned), lost)).ok();
+        let hearing = hearing.clone();
         // O motor solta o `stop` quando a saída fecha, e a tarefa para junto.
         let (stop, mut stopped) = oneshot::channel::<()>();
         api::RUNTIME.spawn(async move {
@@ -467,6 +469,8 @@ async fn share_on_arrival(
         muted: false,
         deafened: false,
         mic: MicSource::Tone(550.0),
+        output: None,
+        denoise: false,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };
@@ -727,6 +731,8 @@ async fn echo(checks: &mut Checks) -> Result<()> {
         muted,
         deafened: false,
         mic: MicSource::Tone(hz),
+        output: None,
+        denoise: false,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };
@@ -882,6 +888,39 @@ async fn echo(checks: &mut Checks) -> Result<()> {
     );
     bia.set_volume(&ana_id, 1.0);
 
+    // A primeira saída é a padrão; trocar abre a outra sem sair da sala.
+    let first = ear.lost.recv().await;
+    bia.set_output(Some("fone-b".to_owned()));
+    let second = tokio::time::timeout(LIMIT, ear.lost.recv())
+        .await
+        .ok()
+        .flatten();
+    let tone = listen(&mut ear.heard, 1.0).await;
+    let (hz, level) = (peak(&tone), dbfs(&tone));
+    checks.check(
+        "Bia troca a saída de som sem sair da sala e segue ouvindo a Ana",
+        first.as_ref().is_some_and(|(id, _)| id.is_none())
+            && second
+                .as_ref()
+                .is_some_and(|(id, _)| id.as_deref() == Some("fone-b"))
+            && (hz - 440.0).abs() <= 4.0
+            && (level - normal).abs() < 1.5
+            && state.borrow().link == Link::Connected,
+        format!("pico em {hz:.0} Hz, {level:.1} dBFS"),
+    );
+
+    // O RNNoise tira ruído de fundo e deixa passar o que soa como voz: o tom segue igual.
+    ana.set_denoise(true);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let tone = listen(&mut ear.heard, 1.0).await;
+    let (hz, level) = (peak(&tone), dbfs(&tone));
+    ana.set_denoise(false);
+    checks.check(
+        "Ana liga a supressão de ruído ao vivo e a Bia segue ouvindo",
+        (hz - 440.0).abs() <= 4.0 && (level - normal).abs() < 3.0,
+        format!("pico em {hz:.0} Hz, {level:.1} dBFS"),
+    );
+
     ana.set_deafened(true);
     let closed = until(&mut state, |s| named(s, "Ana").is_some_and(|ana| !ana.mic)).await;
     let kept = until(&mut ana_state, |s| s.deafened && !s.muted).await;
@@ -928,13 +967,16 @@ async fn echo(checks: &mut Checks) -> Result<()> {
         format!("lista {:?}", names(&state)),
     );
 
-    if let Some(mut lost) = ear.lost.recv().await {
+    if let Some((_, mut lost)) = second {
         lost();
     }
     let reported = until(&mut state, |s| s.output_error.is_some()).await;
-    // O motor fecha a saída que parou: a mistura deixa de ser puxada.
-    let stopped = tokio::time::timeout(LIMIT, async { while ear.heard.recv().await.is_some() {} });
-    let stopped = stopped.await.is_ok();
+    // O motor fecha a saída que parou: passado o que já estava a caminho, a mistura deixa de
+    // ser puxada. O canal não fecha: o `tap` segue vivo para a próxima saída que o motor abrir.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while ear.heard.try_recv().is_ok() {}
+    let pulled = tokio::time::timeout(Duration::from_millis(500), ear.heard.recv()).await;
+    let stopped = pulled.is_err();
     checks.check(
         "a saída de som da Bia para: a sessão avisa e segue na sala",
         reported && stopped && state.borrow().link == Link::Connected,
@@ -1007,7 +1049,9 @@ async fn alone(checks: &mut Checks) -> Result<()> {
     let options = Options {
         muted: false,
         deafened: false,
-        mic: MicSource::Default,
+        mic: MicSource::Device(None),
+        output: None,
+        denoise: false,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };
@@ -1054,6 +1098,8 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
             muted: false,
             deafened: false,
             mic: MicSource::Tone(330.0 + 110.0 * turn as f32),
+            output: None,
+            denoise: false,
             volumes: HashMap::new(),
             stream_volumes: HashMap::new(),
         };
@@ -1067,6 +1113,27 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
         }
         round += 1;
         tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+/// `peep-eco ouvir CÓDIGO`: entra na sala com um tom de 880 Hz no lugar do microfone e diz, a
+/// cada segundo, o que ouve (a frequência mais forte e o volume), para conferir de fora o que a
+/// janela manda e o que ela toca. Sai com Ctrl+C.
+async fn hear(code: &str) -> Result<()> {
+    let options = Options {
+        muted: false,
+        deafened: false,
+        mic: MicSource::Tone(880.0),
+        output: None,
+        denoise: false,
+        volumes: HashMap::new(),
+        stream_volumes: HashMap::new(),
+    };
+    let (play, mut ear) = tap();
+    let _session = Session::start(join(code, "Ouvinte").await?, options, play);
+    loop {
+        let heard = listen(&mut ear.heard, 1.0).await;
+        println!("{:.0} Hz, {:.1} dBFS", peak(&heard), dbfs(&heard));
     }
 }
 
@@ -1084,8 +1151,13 @@ fn main() {
         }
         return;
     }
-    if args.first().map(String::as_str) == Some("gente") && args.len() > 2 {
-        if let Err(error) = api::RUNTIME.block_on(people(&args[1], &args[2..])) {
+    let ran = match (args.first().map(String::as_str), args.len()) {
+        (Some("gente"), 3..) => Some(api::RUNTIME.block_on(people(&args[1], &args[2..]))),
+        (Some("ouvir"), 2) => Some(api::RUNTIME.block_on(hear(&args[1]))),
+        _ => None,
+    };
+    if let Some(ran) = ran {
+        if let Err(error) = ran {
             eprintln!("erro: {error:#}");
             std::process::exit(1);
         }

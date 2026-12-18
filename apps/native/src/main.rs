@@ -93,6 +93,7 @@ fn main() {
                 KeyBinding::new("ctrl-q", Quit, None),
                 KeyBinding::new("ctrl-shift-s", app::ToggleScreen, Some("Sala && !Input")),
                 KeyBinding::new("ctrl-shift-c", app::ToggleCamera, Some("Sala && !Input")),
+                KeyBinding::new("escape", app::CloseSettings, Some(app::SETTINGS_CONTEXT)),
             ]);
             cx.on_action(|_: &Quit, cx| quit(cx));
 
@@ -122,11 +123,7 @@ fn main() {
                 while let Some(event) = tray_events.next().await {
                     cx.update(|cx| match event {
                         tray::Event::Open(token) => open(token, cx),
-                        tray::Event::ToggleAutostart => {
-                            if let Some(tray) = &cx.global::<Shell>().tray {
-                                tray.toggle_autostart();
-                            }
-                        }
+                        tray::Event::ToggleAutostart => toggle_autostart(cx),
                         tray::Event::Quit => quit(cx),
                     });
                 }
@@ -157,6 +154,19 @@ fn main() {
             })
             .detach();
         });
+}
+
+/// Liga ou desliga o início com o sistema, pela bandeja ou pelas Configurações: a marca da
+/// bandeja acompanha.
+fn toggle_autostart(cx: &mut App) {
+    match &cx.global::<Shell>().tray {
+        Some(tray) => tray.toggle_autostart(),
+        None => {
+            if let Err(error) = platform::autostart::set(!platform::autostart::enabled()) {
+                log::error!("iniciar com o sistema: {error}");
+            }
+        }
+    }
 }
 
 /// Mostra a janela: traz para a frente a que está aberta, ou abre outra com o mesmo `Peep`.
