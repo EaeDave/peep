@@ -1,4 +1,5 @@
-//! Paleta e fontes do Peep (direção visual aprovada no PEEP-16).
+//! Paleta e fontes do Peep (direção visual do PEEP-16: cinzas neutros, uma cor de ação). Nenhum
+//! outro arquivo escreve cor.
 
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -9,9 +10,17 @@ use gpui_kit::base::motion::Transition;
 use gpui_kit::component::{Theme, ThemeConfig};
 
 /// Ao vivo e sair.
-pub const LIVE: u32 = 0xE5484D;
+pub const LIVE: u32 = 0xF26363;
+/// Falando e conectado.
+pub const SPEAKING: u32 = 0x2FBF71;
+/// Conectando e reconectando.
+pub const WARNING: u32 = 0xF0B232;
 /// Fundo de linha e botão sob o mouse.
-pub const HOVER: u32 = 0x3B344B;
+pub const HOVER: u32 = 0x383B43;
+/// O fundo mais fundo: atrás dos blocos da sala e do vídeo.
+pub const DEEP: u32 = 0x17181C;
+/// Bloco, campo e cartão.
+pub const SURFACE: u32 = 0x2F3239;
 
 /// Fonte do código da sala, e só dele.
 pub const CODE_FONT: &str = "Martian Mono";
@@ -31,40 +40,45 @@ const THEME: &str = r##"{
   "radius": 8,
   "radius.lg": 12,
   "colors": {
-    "background": "#231F2E",
-    "foreground": "#F3EEE3",
-    "border": "#4A4458",
-    "input.border": "#4A4458",
-    "ring": "#E2A93B",
-    "caret": "#F3EEE3",
-    "selection.background": "#E2A93B4D",
-    "muted.background": "#322C40",
-    "muted.foreground": "#9A94A6",
-    "accent.background": "#3B344B",
-    "accent.foreground": "#F3EEE3",
-    "primary.background": "#E2A93B",
-    "primary.hover.background": "#EBB955",
-    "primary.active.background": "#D09A2E",
-    "primary.foreground": "#231F2E",
-    "secondary.background": "#322C40",
-    "secondary.hover.background": "#3B344B",
-    "secondary.active.background": "#2C2739",
-    "secondary.foreground": "#F3EEE3",
-    "popover.background": "#2A2537",
-    "popover.foreground": "#F3EEE3",
-    "sidebar.background": "#2A2537",
-    "sidebar.foreground": "#F3EEE3",
-    "sidebar.border": "#4A4458",
-    "sidebar.accent.background": "#3B344B",
-    "sidebar.accent.foreground": "#F3EEE3",
-    "danger.background": "#E5484D",
-    "success.background": "#3FCF8E",
-    "scrollbar.thumb.background": "#4A4458E6",
-    "scrollbar.thumb.hover.background": "#5A5369",
-    "title_bar.background": "#231F2E",
-    "title_bar.border": "#4A4458",
-    "window.border": "#4A4458",
-    "overlay": "#00000080"
+    "background": "#26282E",
+    "foreground": "#E6E7EA",
+    "border": "#3A3D45",
+    "input.border": "#3A3D45",
+    "ring": "#7F77FF",
+    "caret": "#E6E7EA",
+    "selection.background": "#5E55F259",
+    "muted.background": "#2F3239",
+    "muted.foreground": "#979CA6",
+    "accent.background": "#383B43",
+    "accent.foreground": "#E6E7EA",
+    "primary.background": "#5E55F2",
+    "primary.hover.background": "#5248E0",
+    "primary.active.background": "#4A41CF",
+    "primary.foreground": "#FFFFFF",
+    "secondary.background": "#2F3239",
+    "secondary.hover.background": "#383B43",
+    "secondary.active.background": "#2A2C33",
+    "secondary.foreground": "#E6E7EA",
+    "popover.background": "#1B1C21",
+    "popover.foreground": "#E6E7EA",
+    "sidebar.background": "#1F2126",
+    "sidebar.foreground": "#E6E7EA",
+    "sidebar.border": "#2E3037",
+    "sidebar.accent.background": "#383B43",
+    "sidebar.accent.foreground": "#E6E7EA",
+    "danger.background": "#F26363",
+    "success.background": "#2FBF71",
+    "warning.background": "#F0B232",
+    "slider.background": "#5E55F2",
+    "slider.thumb.background": "#FFFFFF",
+    "switch.background": "#4A4E57",
+    "skeleton.background": "#2F3239",
+    "scrollbar.thumb.background": "#3A3D45E6",
+    "scrollbar.thumb.hover.background": "#4A4E57",
+    "title_bar.background": "#1F2126",
+    "title_bar.border": "#2E3037",
+    "window.border": "#2E3037",
+    "overlay": "#000000A0"
   }
 }"##;
 

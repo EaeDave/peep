@@ -1,25 +1,27 @@
-//! A janela: lateral com as salas e quem está em cada uma, e o Início no centro.
+//! A janela: lateral com as salas, e no centro o Início ou a sala aberta.
 
+mod home;
+mod sidebar;
+mod stage;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Presence, transition};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, actions, div, prelude::FluentBuilder as _, px, rgb,
+    AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString, Styled as _, Subscription,
+    Task, Window, actions, div, px, rgb,
 };
 
-use crate::api::{self, Person, Room, Server};
-use crate::config::Config;
+use crate::api::{self, Person, Server};
+use crate::config::{Config, normalize_code};
 use crate::connect::{Connect, ConnectEvent};
+use crate::room::{Link, Member, MicSource, Options, Session, Snapshot};
 use crate::theme;
 
 actions!(peep, [ToggleSidebar]);
@@ -41,16 +43,6 @@ fn initials(name: &str) -> String {
         .collect()
 }
 
-/// Quem está com a tela aberta, na ordem das salas.
-fn live(server: &Server) -> impl Iterator<Item = (&Room, &Person)> {
-    server.rooms.iter().flat_map(|room| {
-        room.people
-            .iter()
-            .filter(|person| person.screen)
-            .map(move |p| (room, p))
-    })
-}
-
 /// Uma consulta que falha sozinha (rede piscando) não apaga a lista que está na tela: só a segunda
 /// seguida vira aviso.
 fn is_blip(
@@ -61,12 +53,80 @@ fn is_blip(
     !missed && matches!(shown, Some(Ok(_))) && matches!(answer, Err(api::Error::Offline))
 }
 
-fn people_count(count: usize) -> String {
-    if count == 1 {
-        "1 pessoa".into()
-    } else {
-        format!("{count} pessoas")
+/// Uma cor da paleta com esta opacidade.
+fn tint(color: u32, alpha: f32) -> Rgba {
+    Rgba {
+        a: alpha,
+        ..rgb(color)
     }
+}
+
+/// Uma pessoa como a lateral e a grade mostram, venha da consulta de salas ou da sala aberta.
+#[derive(Clone)]
+struct Face {
+    identity: SharedString,
+    name: SharedString,
+    me: bool,
+    mic: bool,
+    camera: bool,
+    screen: bool,
+    speaking: bool,
+}
+
+impl From<&Person> for Face {
+    fn from(person: &Person) -> Self {
+        Self {
+            identity: SharedString::from(&person.identity),
+            name: SharedString::from(&person.name),
+            me: false,
+            mic: person.mic,
+            camera: person.camera,
+            screen: person.screen,
+            speaking: false,
+        }
+    }
+}
+
+impl From<&Member> for Face {
+    fn from(member: &Member) -> Self {
+        Self {
+            identity: SharedString::from(&member.identity),
+            name: SharedString::from(&member.name),
+            me: member.me,
+            mic: member.mic,
+            camera: member.camera,
+            screen: member.screen,
+            speaking: member.speaking,
+        }
+    }
+}
+
+fn avatar(name: &str, size: Pixels) -> Div {
+    div()
+        .size(size)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(theme::HOVER))
+        .text_size(size * 0.36)
+        .font_bold()
+        .child(initials(name))
+}
+
+/// A sala em que a pessoa está.
+struct Active {
+    code: String,
+    /// O nome da sala; em sala temporária, o código.
+    label: SharedString,
+    /// `None` enquanto a room-api não devolveu a entrada.
+    session: Option<Session>,
+    /// `None` até o motor dar a primeira notícia.
+    snapshot: Option<Snapshot>,
+    /// O controle de volume de cada pessoa da sala, pela identidade.
+    sliders: HashMap<String, (Entity<SliderState>, Subscription)>,
+    _run: Task<()>,
 }
 
 pub struct Peep {
@@ -81,13 +141,30 @@ pub struct Peep {
     missed: bool,
     collapsed: bool,
     connect: Option<Entity<Connect>>,
+    room: Option<Active>,
+    /// O campo de Entrar com código.
+    code: Entity<InputState>,
+    code_error: Option<&'static str>,
     focus: FocusHandle,
     _poll: Option<Task<()>>,
+    _creating: Option<Task<()>>,
+    _saving: Option<Task<()>>,
     _connect_events: Option<Subscription>,
+    _code_events: Subscription,
 }
 
 impl Peep {
     pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder("XXX-XXX"));
+        let code_events = cx.subscribe_in(
+            &code,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.enter_typed(window, cx),
+                InputEvent::Change if this.code_error.take().is_some() => cx.notify(),
+                _ => {}
+            },
+        );
         let mut this = Self {
             config: Config::load(&path),
             path,
@@ -96,9 +173,15 @@ impl Peep {
             missed: false,
             collapsed: false,
             connect: None,
+            room: None,
+            code,
+            code_error: None,
             focus: cx.focus_handle(),
             _poll: None,
+            _creating: None,
+            _saving: None,
             _connect_events: None,
+            _code_events: code_events,
         };
         if this.config.ready() {
             this.poll(cx);
@@ -148,11 +231,10 @@ impl Peep {
             window,
             |this, _, event: &ConnectEvent, window, cx| {
                 if let ConnectEvent::Connected(config) = event {
+                    // Outro servidor, outra chave: a sala aberta era do anterior.
+                    this.room = None;
                     this.config = config.clone();
-                    if let Err(error) = this.config.save(&this.path) {
-                        log::error!("configuração não foi salva: {error}");
-                        window.push_notification("A configuração não foi salva", cx);
-                    }
+                    this.save_soon(cx);
                     this.poll(cx);
                 }
                 this.connect = None;
@@ -164,256 +246,266 @@ impl Peep {
         cx.notify();
     }
 
+    /// Grava a configuração agora, desfazendo uma gravação marcada.
+    fn save_now(&mut self) {
+        self._saving = None;
+        if let Err(error) = self.config.save(&self.path) {
+            log::error!("configuração não foi salva: {error}");
+        }
+    }
+
+    /// Grava a configuração daqui a pouco: arrastar um volume muda o valor dezenas de vezes.
+    /// Fechar a janela antes disso grava na hora (`Drop`).
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        self._saving = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            this.update(cx, |this, _| this.save_now()).ok();
+        }));
+    }
+
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.collapsed = !self.collapsed;
         cx.notify();
     }
 
-    fn sidebar(&self, rail: bool, appear: f32, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let name = self.server_name.clone();
-        let rooms: AnyElement = match &self.server {
-            None => v_flex()
-                .gap_3()
-                .p_2()
-                .children(
-                    (0..3).map(|row| Skeleton::new().h(px(14.)).w(px(72. + 28. * row as f32))),
-                )
-                .into_any_element(),
-            Some(Err(error)) => div()
-                .p_2()
-                .text_size(px(13.))
-                .text_color(muted)
-                .child(match error {
-                    api::Error::Key => "Chave recusada",
-                    api::Error::Offline => "Servidor não respondeu",
-                })
-                .into_any_element(),
-            Some(Ok(server)) => v_flex()
-                .gap_1()
-                .opacity(appear)
-                .children(server.rooms.iter().map(|room| room_block(room, rail, cx)))
-                .into_any_element(),
+    /// O nome da sala `code` na lista; sem nome (temporária ou fora da lista), o código.
+    fn label_of(&self, code: &str) -> SharedString {
+        let listed = match &self.server {
+            Some(Ok(server)) => server.rooms.iter().find(|room| room.code == code),
+            _ => None,
         };
-        // Botão de verdade: entra no Tab e abre com Enter.
-        let server = Button::new("servidor")
-            .ghost()
-            .size_full()
-            .rounded_none()
-            .on_click(cx.listener(|this, _, window, cx| this.open_connect(window, cx)));
-        let header = div()
-            .h(BAR)
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme.sidebar_border);
-        let user = h_flex()
-            .h(px(52.))
-            .flex_shrink_0()
-            .px_3()
-            .gap_2()
-            .border_t_1()
-            .border_color(theme.sidebar_border)
-            .child(avatar(&self.config.name, px(30.)));
-        v_flex()
-            .w(if rail { RAIL } else { SIDEBAR })
-            .h_full()
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
-            .child(header.child(if rail {
-                server.child(avatar(&name, px(30.)))
-            } else {
-                server.px_4().dropdown_caret(true).child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_left()
-                        .text_size(px(15.))
-                        .font_semibold()
-                        .child(name),
-                )
-            }))
-            .child(
-                v_flex()
-                    .id("salas")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .when(!rail, |list| {
-                        list.child(
-                            div()
-                                .px_2()
-                                .py_1p5()
-                                .text_size(px(12.))
-                                .font_semibold()
-                                .text_color(muted)
-                                .child("Salas"),
-                        )
+        listed.map_or(code, |room| room.label()).to_string().into()
+    }
+
+    /// Entra na sala `code`, saindo da que estiver aberta.
+    fn enter(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.room.as_ref().is_some_and(|room| room.code == code) {
+            return;
+        }
+        // Quem escolheu outra sala enquanto uma era criada não é levado para a criada.
+        self._creating = None;
+        let asked = api::join(
+            self.config.api_url.clone(),
+            self.config.invite_secret.clone(),
+            code.clone(),
+            self.config.name.clone(),
+        );
+        let run = cx.spawn_in(window, async move |this, cx| {
+            let session = match asked.await {
+                // Lido só agora: microfone e som podem ter mudado durante a espera.
+                Ok(join) => match this.update(cx, |this, _| this.options()) {
+                    Ok(options) => Session::join(join, options),
+                    Err(_) => return,
+                },
+                Err(error) => {
+                    let reason = match error {
+                        api::Error::Missing => "Essa sala não existe mais",
+                        api::Error::Key => "Chave recusada",
+                        api::Error::Offline => "Servidor não respondeu",
+                    };
+                    this.update_in(cx, |this, window, cx| {
+                        this.leave(Some(reason.into()), window, cx)
                     })
-                    .child(rooms),
-            )
-            .child(if rail {
-                user.justify_center().px_0()
-            } else {
-                user.child(
-                    div()
-                        .truncate()
-                        .font_semibold()
-                        .child(SharedString::from(&self.config.name)),
-                )
-            })
+                    .ok();
+                    return;
+                }
+            };
+            let mut snapshots = session.snapshot();
+            let kept = this.update(cx, |this, _| {
+                if let Some(room) = &mut this.room {
+                    room.session = Some(session);
+                }
+            });
+            if kept.is_err() {
+                return;
+            }
+            loop {
+                let snapshot = snapshots.borrow_and_update().clone();
+                let applied =
+                    this.update_in(cx, |this, window, cx| this.apply(snapshot, window, cx));
+                if applied.is_err() || snapshots.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+        self.room = Some(Active {
+            label: self.label_of(&code),
+            code,
+            session: None,
+            snapshot: None,
+            sliders: HashMap::new(),
+            _run: run,
+        });
+        cx.notify();
     }
 
-    fn home(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let server = match &self.server {
-            Some(Ok(server)) => server,
-            _ => return div(),
+    fn options(&self) -> Options {
+        Options {
+            muted: self.config.muted || self.config.deafened,
+            deafened: self.config.deafened,
+            mic: MicSource::Default,
+            volumes: self
+                .config
+                .volumes
+                .keys()
+                .chain(&self.config.silenced)
+                .map(|name| (name.clone(), self.config.volume_of(name)))
+                .collect(),
+        }
+    }
+
+    /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso.
+    fn leave(&mut self, reason: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        self.room = None;
+        if let Some(reason) = reason {
+            window.push_notification(reason, cx);
+        }
+        cx.notify();
+    }
+
+    /// Uma notícia do motor da sala.
+    fn apply(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        if let Link::Closed(reason) = &snapshot.link {
+            let reason = reason.clone().map(SharedString::from);
+            return self.leave(reason, window, cx);
+        }
+        let Some(room) = &mut self.room else {
+            return;
         };
-        let cards: Vec<_> = live(server)
-            .map(|(room, person)| {
-                h_flex()
-                    .p_3()
-                    .gap_3()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(avatar(&person.name, px(38.)))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(15.))
-                                    .font_semibold()
-                                    .child(SharedString::from(&person.name)),
-                            )
-                            .child(div().truncate().text_size(px(13.)).text_color(muted).child(
-                                format!("{}, {}", room.label(), people_count(room.people.len())),
-                            )),
-                    )
+        room.sliders
+            .retain(|identity, _| snapshot.members.iter().any(|m| &m.identity == identity));
+        for member in snapshot.members.iter().filter(|member| !member.me) {
+            // O volume salvo é por nome: quem entra de novo volta com o volume que tinha.
+            let wanted = self.config.volume_of(&member.name);
+            if let Some(session) = &room.session
+                && (member.volume - wanted).abs() > 0.005
+            {
+                session.set_volume(&member.identity, wanted);
+            }
+            room.sliders
+                .entry(member.identity.clone())
+                .or_insert_with(|| {
+                    let percent =
+                        self.config.volumes.get(&member.name).copied().unwrap_or(1.) * 100.;
+                    let slider = cx.new(|_| {
+                        SliderState::new()
+                            .min(0.)
+                            .max(200.)
+                            .step(1.)
+                            .default_value(percent)
+                    });
+                    let (identity, name) = (member.identity.clone(), member.name.clone());
+                    let events = cx.subscribe(&slider, move |this, _, event: &SliderEvent, cx| {
+                        let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                        this.config
+                            .volumes
+                            .insert(name.clone(), value.start() / 100.);
+                        this.push_volume(&identity, &name, cx);
+                    });
+                    (slider, events)
+                });
+        }
+        room.snapshot = Some(snapshot);
+        cx.notify();
+    }
+
+    /// Manda ao motor o volume de `name` como está na configuração, e guarda.
+    fn push_volume(&mut self, identity: &str, name: &str, cx: &mut Context<Self>) {
+        if let Some(session) = self.room.as_ref().and_then(|room| room.session.as_ref()) {
+            session.set_volume(identity, self.config.volume_of(name));
+        }
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    fn set_silenced(&mut self, identity: &str, name: &str, silenced: bool, cx: &mut Context<Self>) {
+        self.config.silenced.retain(|other| other != name);
+        if silenced {
+            self.config.silenced.push(name.to_string());
+        }
+        self.push_volume(identity, name, cx);
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = api::create(
+            self.config.api_url.clone(),
+            self.config.invite_secret.clone(),
+            self.config.name.clone(),
+        );
+        self._creating = Some(cx.spawn_in(window, async move |this, cx| {
+            let created = asked.await;
+            this.update_in(cx, |this, window, cx| match created {
+                Ok(code) => this.enter(code, window, cx),
+                Err(_) => window.push_notification("A sala não foi criada", cx),
             })
-            .collect();
-        let title = div().text_size(px(13.)).font_semibold().text_color(muted);
-        v_flex()
-            .w_full()
-            .max_w(px(570.))
-            .mx_auto()
-            .pt(px(64.))
-            .px_6()
-            .gap_3()
-            .child(if cards.is_empty() {
-                title.child("Ninguém ao vivo agora")
-            } else {
-                title.child("Ao vivo agora")
-            })
-            .children(cards)
+            .ok();
+        }));
+    }
+
+    /// Entra na sala do código digitado no Início.
+    fn enter_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match normalize_code(&self.code.read(cx).value()) {
+            Some(code) => {
+                self.code
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.enter(code, window, cx);
+            }
+            None => {
+                self.code_error = Some("Código inválido");
+                cx.notify();
+            }
+        }
+    }
+
+    fn copy_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(room) = &self.room {
+            cx.write_to_clipboard(ClipboardItem::new_string(room.code.clone()));
+            window.push_notification("Código copiado", cx);
+        }
+    }
+
+    fn toggle_muted(&mut self, cx: &mut Context<Self>) {
+        // Abrir o microfone com o som desligado religa o som junto.
+        if self.config.deafened {
+            self.config.deafened = false;
+            self.config.muted = false;
+        } else {
+            self.config.muted = !self.config.muted;
+        }
+        self.push_audio(cx);
+    }
+
+    fn toggle_deafened(&mut self, cx: &mut Context<Self>) {
+        self.config.deafened = !self.config.deafened;
+        self.push_audio(cx);
+    }
+
+    fn push_audio(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.room.as_ref().and_then(|room| room.session.as_ref()) {
+            session.set_deafened(self.config.deafened);
+            session.set_muted(self.config.muted || self.config.deafened);
+        }
+        self.save_soon(cx);
+        cx.notify();
     }
 }
 
-fn avatar(name: &str, size: Pixels) -> Div {
-    div()
-        .size(size)
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(rgb(theme::HOVER))
-        .text_size(size * 0.36)
-        .font_bold()
-        .child(initials(name))
-}
-
-fn room_block(room: &Room, rail: bool, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let occupied = !room.people.is_empty();
-    let icon = Icon::new(IconName::Volume2).text_color(muted);
-    if rail {
-        let label = SharedString::from(room.label());
-        return div()
-            .id(SharedString::from(&room.code))
-            .relative()
-            .size(px(40.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme.radius)
-            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-            .child(icon)
-            .when(occupied, |block| {
-                block.child(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .bottom_0()
-                        .text_size(px(11.))
-                        .font_semibold()
-                        .child(room.people.len().to_string()),
-                )
-            })
-            .into_any_element();
+impl Drop for Peep {
+    /// Um volume ou o mudo mexidos logo antes de fechar ainda vão para o arquivo.
+    fn drop(&mut self) {
+        if self._saving.is_some() {
+            self.save_now();
+        }
     }
-    let label = div()
-        .flex_1()
-        .truncate()
-        .text_size(px(15.))
-        .when(room.name.is_empty(), |label| {
-            label.font_family(theme::CODE_FONT).text_size(px(13.))
-        })
-        .when(!occupied, |label| label.text_color(muted))
-        .child(SharedString::from(room.label()));
-    v_flex()
-        .child(
-            h_flex()
-                .h(px(34.))
-                .px_2()
-                .gap_2()
-                .child(icon.small())
-                .child(label),
-        )
-        .children(room.people.iter().map(|person| {
-            h_flex()
-                .h(px(28.))
-                .pl(px(30.))
-                .pr_2()
-                .gap_2()
-                .child(avatar(&person.name, px(22.)))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .child(SharedString::from(&person.name)),
-                )
-                .when(person.screen, |row| {
-                    row.child(
-                        div()
-                            .px_1()
-                            .rounded(px(4.))
-                            .bg(rgb(theme::LIVE))
-                            .text_color(theme.background)
-                            .text_size(px(10.))
-                            .font_bold()
-                            .child("AO VIVO"),
-                    )
-                })
-                .when(!person.mic, |row| {
-                    row.child(Icon::new(IconName::MicOff).small().text_color(muted))
-                })
-                .when(person.camera, |row| {
-                    row.child(Icon::new(IconName::Video).small().text_color(muted))
-                })
-        }))
-        .into_any_element()
 }
 
 impl Render for Peep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let motion = theme::motion;
-        let rail = is_rail(self.collapsed, window.viewport_size().width);
+        let viewport = window.viewport_size();
+        let rail = is_rail(self.collapsed, viewport.width);
         let width = transition(
             "lateral",
             if rail { RAIL } else { SIDEBAR },
@@ -427,28 +519,38 @@ impl Render for Peep {
         let appear = Presence::new("salas", loaded)
             .transition(motion())
             .sample(window, cx);
-        let enter = Presence::new("conectar", self.connect.is_some())
+        let connecting = Presence::new("conectar", self.connect.is_some())
+            .transition(motion())
+            .sample(window, cx);
+        let staged = Presence::new("palco", self.room.is_some())
             .transition(motion())
             .sample(window, cx);
         let theme = cx.theme();
+        let (background, border) = (theme.background, theme.border);
         let root = div()
             .id("peep")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .size_full()
             .flex()
-            .bg(theme.background)
+            .bg(background)
             .text_color(theme.foreground);
         if let Some(connect) = &self.connect {
             return root.items_center().justify_center().child(
                 div()
                     .relative()
-                    .top(px(12.) * (1. - enter.progress))
-                    .opacity(enter.progress)
+                    .top(px(12.) * (1. - connecting.progress))
+                    .opacity(connecting.progress)
                     .child(connect.clone()),
             );
         }
-        let border = theme.border;
+        let center = gpui_kit::size(viewport.width - width, viewport.height - BAR);
+        let main = if self.room.is_some() {
+            self.stage(center, window, cx).opacity(staged.progress)
+        } else {
+            self.home(cx)
+                .opacity(appear.progress * (1. - staged.progress))
+        };
         root.child(
             div()
                 .w(width)
@@ -457,55 +559,15 @@ impl Render for Peep {
                 .overflow_hidden()
                 .border_r_1()
                 .border_color(border)
-                .child(self.sidebar(rail_content, appear.progress, cx)),
+                .child(self.sidebar(rail_content, appear.progress, window, cx)),
         )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(
-                    h_flex()
-                        .h(BAR)
-                        .flex_shrink_0()
-                        .px_3()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(border)
-                        .child(
-                            Button::new("lateral")
-                                .ghost()
-                                .icon(Icon::new(IconName::PanelLeft))
-                                .tooltip("Lateral")
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                        )
-                        .child(div().text_size(px(15.)).font_semibold().child("Início")),
-                )
-                .child(
-                    div()
-                        .id("inicio")
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .opacity(appear.progress)
-                        .child(self.home(cx)),
-                ),
-        )
+        .child(main.flex_1().min_w_0().h_full())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn person(name: &str, screen: bool) -> Person {
-        Person {
-            identity: name.into(),
-            name: name.into(),
-            mic: true,
-            camera: false,
-            screen,
-        }
-    }
 
     #[test]
     fn sidebar_is_a_rail_when_collapsed_or_in_a_narrow_window() {
@@ -532,29 +594,5 @@ mod tests {
         assert_eq!(initials(" léo"), "LÉ");
         assert_eq!(initials("a"), "A");
         assert_eq!(initials(""), "");
-    }
-
-    #[test]
-    fn live_lists_only_people_sharing_their_screen() {
-        let room = |name: &str, people| Room {
-            code: "ABC-DEF".into(),
-            name: name.into(),
-            fixed: true,
-            people,
-        };
-        let server = Server {
-            name: String::new(),
-            rooms: vec![
-                room("Jogatina", vec![person("Dudu", true), person("Léo", false)]),
-                room("Trabalho", vec![]),
-                room("", vec![person("Ana", true)]),
-            ],
-        };
-        let found: Vec<_> = live(&server)
-            .map(|(room, p)| (room.label(), p.name.as_str()))
-            .collect();
-        assert_eq!(found, [("Jogatina", "Dudu"), ("ABC-DEF", "Ana")]);
-        assert_eq!(people_count(1), "1 pessoa");
-        assert_eq!(people_count(5), "5 pessoas");
     }
 }

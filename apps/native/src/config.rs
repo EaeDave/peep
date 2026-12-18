@@ -3,6 +3,7 @@
 //! O arquivo é o mesmo do app atual (`peep/config.json`), com as mesmas chaves, então quem já usa
 //! o Peep abre o app novo conectado.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,14 @@ pub struct Config {
     pub api_url: String,
     pub invite_secret: String,
     pub name: String,
+    /// Microfone fechado ao entrar numa sala.
+    pub muted: bool,
+    /// Som desligado ao entrar numa sala.
+    pub deafened: bool,
+    /// Volume de cada pessoa aqui, de 0 a 2, pelo nome: a identidade muda a cada entrada.
+    pub volumes: BTreeMap<String, f32>,
+    /// Quem está silenciado só para mim. O volume escolhido fica guardado em `volumes`.
+    pub silenced: Vec<String>,
     /// Chaves que este app não usa (o app atual grava `webUrl`): voltam para o arquivo como vieram.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -78,6 +87,36 @@ pub fn normalize_url(typed: &str) -> String {
     }
 }
 
+impl Config {
+    /// O volume com que `name` deve tocar aqui: 0 se estiver silenciado para mim.
+    pub fn volume_of(&self, name: &str) -> f32 {
+        if self.silenced.iter().any(|silenced| silenced == name) {
+            0.
+        } else {
+            // Arquivo editado à mão não pode pedir volume fora da faixa ao motor.
+            self.volumes
+                .get(name)
+                .copied()
+                .filter(|volume| volume.is_finite())
+                .map_or(1., |volume| volume.clamp(0., 2.))
+        }
+    }
+}
+
+/// Aceita o código como a pessoa digita (`kj7 29f`, `KJ729F`) e devolve `KJ7-29F`. Mesma regra
+/// da room-api.
+pub fn normalize_code(typed: &str) -> Option<String> {
+    const ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    // Só ASCII: `ß` maiúsculo vira `SS` e daria outro código.
+    let code: String = typed
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (code.len() == 6 && code.chars().all(|c| ALPHABET.contains(c)))
+        .then(|| format!("{}-{}", &code[..3], &code[3..]))
+}
+
 /// A chave do servidor vai em toda requisição: sem TLS, só para servidor na própria máquina.
 pub fn sends_key_in_clear(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
@@ -94,6 +133,29 @@ pub fn sends_key_in_clear(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_code_is_accepted_as_typed() {
+        assert_eq!(normalize_code("kj7 29f").as_deref(), Some("KJ7-29F"));
+        assert_eq!(normalize_code("KJ7-29F").as_deref(), Some("KJ7-29F"));
+        assert_eq!(normalize_code("KJ729"), None);
+        assert_eq!(normalize_code("KJ7-29O"), None); // O não está no alfabeto
+        assert_eq!(normalize_code("áb7-29f"), None);
+        assert_eq!(normalize_code("ß729F"), None);
+    }
+
+    #[test]
+    fn silenced_person_plays_at_zero_and_keeps_the_chosen_volume() {
+        let mut config = Config::default();
+        assert_eq!(config.volume_of("Ana"), 1.);
+        config.volumes.insert("Ana".into(), 0.4);
+        assert_eq!(config.volume_of("Ana"), 0.4);
+        config.volumes.insert("Léo".into(), 9.);
+        assert_eq!(config.volume_of("Léo"), 2.);
+        config.silenced.push("Ana".into());
+        assert_eq!(config.volume_of("Ana"), 0.);
+        assert_eq!(config.volumes["Ana"], 0.4);
+    }
 
     #[test]
     fn plain_http_is_only_for_this_machine() {
