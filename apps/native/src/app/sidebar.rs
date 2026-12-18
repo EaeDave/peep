@@ -295,7 +295,12 @@ impl Peep {
                     .text_left()
                     .child(face.name.clone()),
             )
-            .when(face.screen, |row| row.child(live_badge(background)))
+            .when(face.screen, |row| {
+                row.child(live_badge(
+                    SharedString::from(format!("ao-vivo-{}", face.identity)),
+                    background,
+                ))
+            })
             .when(!face.mic, |row| {
                 row.child(Icon::new(IconName::MicOff).small().text_color(muted))
             })
