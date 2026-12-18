@@ -3,18 +3,28 @@ name = "peep-native"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Teste do PEEP-17: tela em 1080p a 60 fps com GPUI e o SDK Rust do LiveKit"
+description = "Peep: app nativo de Windows e Linux (GPUI e SDK Rust do LiveKit)"
+default-run = "peep"
+
+[[bin]]
+name = "peep"
+path = "src/main.rs"
+
+[features]
+# Controla a janela por script e tira prints (só em build de debug): https://gpui-kit.com/docs/driver.md
+driver = ["gpui-kit/driver"]
 
 [dependencies]
 anyhow = "1"
 futures = "0.3"
-gpui = "0.3.0"
-# Sem estas features o GPUI no Linux sobe sem janela nenhuma, calado.
-gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+gpui-kit = "1.0.0"
+# Sem a feature wayland o GPUI no Linux sobe sem janela nenhuma, calado. O gpui-kit só liga o x11.
+gpui_platform = { version = "0.3.0", features = ["wayland"] }
 image = { version = "0.25", default-features = false }
 livekit = { version = "0.14.0", features = ["rustls-tls-native-roots"] }
 log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smallvec = "1"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
