@@ -1,7 +1,8 @@
-//! Configuração salva em disco: o servidor e o nome de quem usa.
+//! Configuração salva em disco: os servidores, o nome de quem usa, os dispositivos e os avisos.
 //!
 //! O arquivo é o mesmo do app atual (`peep/config.json`), com as mesmas chaves, então quem já usa
-//! o Peep abre o app novo conectado.
+//! o Peep abre o app novo conectado. O servidor atual continua em `apiUrl` e `inviteSecret`; os
+//! outros ficam em `servers`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,11 +11,48 @@ use serde::{Deserialize, Serialize};
 
 use crate::room::Quality;
 
+/// Um servidor da lista.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Config {
+pub struct Server {
     pub api_url: String,
     pub invite_secret: String,
+    /// O nome que o `GET /rooms` devolveu da última vez; vazio enquanto não respondeu.
+    pub name: String,
+}
+
+impl Server {
+    /// O nome; sem ele, o endereço.
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            host(&self.api_url)
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// Supressão de ruído do microfone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Noise {
+    /// Ainda sem modelo que rode bem em tempo real: o botão fica desabilitado.
+    Strong,
+    Off,
+    /// RNNoise. Valor desconhecido no arquivo vale como este.
+    #[default]
+    #[serde(other)]
+    Light,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Config {
+    /// O servidor atual.
+    pub api_url: String,
+    pub invite_secret: String,
+    /// Todos os servidores salvos, o atual entre eles.
+    pub servers: Vec<Server>,
     pub name: String,
     /// Microfone fechado ao entrar numa sala.
     pub muted: bool,
@@ -29,6 +67,16 @@ pub struct Config {
     pub silenced: Vec<String>,
     /// A última escolha do painel de compartilhar tela.
     pub screen_share: ScreenChoice,
+    /// O microfone e a saída de som pelo id do dispositivo; `None` é o padrão do sistema.
+    pub mic: Option<String>,
+    pub output: Option<String>,
+    /// A câmera pelo id; `None` é a primeira do sistema.
+    pub camera: Option<String>,
+    pub noise: Noise,
+    /// Os sons da sala (entrar, sair, compartilhar).
+    pub sounds: bool,
+    /// Os avisos do sistema com a janela fora de foco.
+    pub notifications: bool,
     /// Chaves que este app não usa (o app atual grava `webUrl`): voltam para o arquivo como vieram.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -51,6 +99,40 @@ impl Default for ScreenChoice {
     }
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            api_url: String::new(),
+            invite_secret: String::new(),
+            servers: Vec::new(),
+            name: String::new(),
+            muted: false,
+            deafened: false,
+            volumes: BTreeMap::new(),
+            stream_volumes: BTreeMap::new(),
+            silenced: Vec::new(),
+            screen_share: ScreenChoice::default(),
+            mic: None,
+            output: None,
+            camera: None,
+            noise: Noise::default(),
+            sounds: true,
+            notifications: true,
+            other: serde_json::Map::new(),
+        }
+    }
+}
+
+/// O mesmo servidor, digitado de jeitos diferentes.
+pub fn same(a: &str, b: &str) -> bool {
+    normalize_url(a).eq_ignore_ascii_case(&normalize_url(b))
+}
+
+/// O endereço sem o protocolo, para mostrar.
+pub fn host(url: &str) -> &str {
+    url.split_once("://").map_or(url, |(_, host)| host)
+}
+
 impl Config {
     pub fn path() -> PathBuf {
         #[cfg(windows)]
@@ -64,11 +146,14 @@ impl Config {
     }
 
     /// Arquivo ausente ou ilegível vira configuração vazia: o app abre em Conectar a um servidor.
+    /// O arquivo de antes, de um servidor só, ganha a lista com ele.
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
+        let mut config: Self = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        config.remember_current();
+        config
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -94,9 +179,75 @@ impl Config {
 
     /// O endereço sem o protocolo, para mostrar.
     pub fn host(&self) -> &str {
-        self.api_url
-            .split_once("://")
-            .map_or(&self.api_url, |(_, host)| host)
+        host(&self.api_url)
+    }
+
+    /// Põe o servidor atual na lista, ou atualiza a chave dele lá.
+    pub fn remember_current(&mut self) {
+        if self.api_url.is_empty() {
+            return;
+        }
+        let (url, key) = (self.api_url.clone(), self.invite_secret.clone());
+        self.add_server(url, key, "");
+    }
+
+    /// Guarda um servidor com o nome que ele deu a si mesmo (vazio mantém o que havia). O mesmo
+    /// endereço não entra duas vezes: fica a chave nova.
+    pub fn add_server(&mut self, api_url: String, invite_secret: String, name: &str) {
+        // O atual com chave nova: a que vale para as consultas troca junto.
+        if same(&api_url, &self.api_url) {
+            self.invite_secret = invite_secret.clone();
+        }
+        let saved = match self.servers.iter().position(|s| same(&s.api_url, &api_url)) {
+            Some(index) => &mut self.servers[index],
+            None => {
+                self.servers.push(Server {
+                    api_url,
+                    ..Server::default()
+                });
+                self.servers.last_mut().expect("acabou de entrar")
+            }
+        };
+        saved.invite_secret = invite_secret;
+        if !name.is_empty() {
+            saved.name = name.to_string();
+        }
+    }
+
+    /// Torna atual o servidor `api_url` da lista. Devolve se trocou.
+    pub fn switch_server(&mut self, api_url: &str) -> bool {
+        if same(api_url, &self.api_url) {
+            return false;
+        }
+        let Some(saved) = self.servers.iter().find(|s| same(&s.api_url, api_url)) else {
+            return false;
+        };
+        self.api_url = saved.api_url.clone();
+        self.invite_secret = saved.invite_secret.clone();
+        true
+    }
+
+    /// Tira o servidor da lista. O atual fica: sem ele o app não teria onde estar.
+    pub fn remove_server(&mut self, api_url: &str) {
+        if !self.is_current(api_url) {
+            self.servers.retain(|s| !same(&s.api_url, api_url));
+        }
+    }
+
+    pub fn is_current(&self, api_url: &str) -> bool {
+        same(api_url, &self.api_url)
+    }
+
+    /// Guarda o nome que o servidor atual deu a si mesmo. Devolve se mudou.
+    pub fn name_current(&mut self, name: &str) -> bool {
+        let current = self.api_url.clone();
+        match self.servers.iter_mut().find(|s| same(&s.api_url, &current)) {
+            Some(saved) if saved.name != name => {
+                saved.name = name.to_string();
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -243,5 +394,114 @@ mod tests {
     fn missing_file_is_an_empty_config() {
         let config = Config::load(Path::new("/nao/existe/config.json"));
         assert!(!config.ready());
+        assert!(config.servers.is_empty());
+        assert!(config.sounds && config.notifications);
+        assert_eq!(config.noise, Noise::Light);
+    }
+
+    #[test]
+    fn the_old_single_server_file_becomes_a_list_keeping_volumes_and_name() {
+        let dir = std::env::temp_dir().join(format!("peep-migra-{}", std::process::id()));
+        let path = dir.join("config.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"apiUrl":"https://a.b","inviteSecret":"s","name":"Davi","muted":true,"volumes":{"Ana":0.4},"silenced":["Léo"],"webUrl":"https://w"}"#,
+        )
+        .unwrap();
+
+        let config = Config::load(&path);
+        assert_eq!(
+            config.servers,
+            [Server {
+                api_url: "https://a.b".into(),
+                invite_secret: "s".into(),
+                name: String::new(),
+            }]
+        );
+        assert!(config.ready() && config.muted);
+        assert_eq!(config.name, "Davi");
+        assert_eq!(config.volumes["Ana"], 0.4);
+        assert_eq!(config.silenced, ["Léo"]);
+        assert!(config.sounds && config.notifications);
+        assert_eq!((config.mic.as_deref(), config.noise), (None, Noise::Light));
+
+        config.save(&path).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        // O app atual segue lendo o servidor de onde sempre leu.
+        assert_eq!(saved["apiUrl"], "https://a.b");
+        assert_eq!(saved["inviteSecret"], "s");
+        assert_eq!(saved["webUrl"], "https://w");
+        assert_eq!(Config::load(&path), config);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_noise_value_falls_back_to_light() {
+        let config: Config = serde_json::from_str(r#"{"noise":"maxima","name":"Davi"}"#).unwrap();
+        assert_eq!((config.noise, config.name.as_str()), (Noise::Light, "Davi"));
+        let config: Config = serde_json::from_str(r#"{"noise":"off"}"#).unwrap();
+        assert_eq!(config.noise, Noise::Off);
+    }
+
+    #[test]
+    fn servers_are_added_switched_and_removed_without_repeating_an_address() {
+        let mut config = Config {
+            api_url: "https://a.b".into(),
+            invite_secret: "1".into(),
+            ..Config::default()
+        };
+        config.remember_current();
+        config.add_server("http://127.0.0.1:8097".into(), "2".into(), "");
+        // O mesmo endereço, digitado de outro jeito: atualiza a chave em vez de repetir.
+        config.add_server("HTTPS://A.B/".into(), "3".into(), "Turma");
+        assert_eq!(config.servers[0].label(), "Turma");
+        // O atual com chave nova: a que vale para as consultas troca junto.
+        assert_eq!(config.invite_secret, "3");
+        config.add_server("a.b".into(), "3".into(), "");
+        assert_eq!(
+            config.servers[0].label(),
+            "Turma",
+            "sem nome, fica o que havia"
+        );
+        let saved = |config: &Config| -> Vec<(String, String)> {
+            let pairs = config.servers.iter();
+            pairs
+                .map(|s| (s.api_url.clone(), s.invite_secret.clone()))
+                .collect()
+        };
+        assert_eq!(
+            saved(&config),
+            [
+                ("https://a.b".into(), "3".into()),
+                ("http://127.0.0.1:8097".into(), "2".into())
+            ]
+        );
+
+        assert!(config.switch_server("http://127.0.0.1:8097"));
+        assert_eq!(
+            (config.api_url.as_str(), config.invite_secret.as_str()),
+            ("http://127.0.0.1:8097", "2")
+        );
+        assert!(
+            !config.switch_server("http://127.0.0.1:8097"),
+            "já é o atual"
+        );
+        assert!(!config.switch_server("https://nao.salvo"));
+
+        assert_eq!(config.servers[1].label(), "127.0.0.1:8097");
+        assert!(config.name_current("Galera"));
+        assert!(!config.name_current("Galera"));
+        assert_eq!(config.servers[1].label(), "Galera");
+
+        // O atual não sai da lista; os outros saem.
+        config.remove_server("http://127.0.0.1:8097");
+        assert_eq!(config.servers.len(), 2);
+        config.remove_server("a.b");
+        assert_eq!(
+            saved(&config),
+            [("http://127.0.0.1:8097".into(), "2".into())]
+        );
     }
 }

@@ -1,6 +1,7 @@
 //! A janela: lateral com as salas, e no centro o Início ou a sala aberta.
 
 mod home;
+mod settings;
 mod share;
 mod sidebar;
 mod stage;
@@ -22,11 +23,12 @@ use gpui_kit::{
 
 use crate::api::{self, Person, Server};
 use crate::chat::{Chat, ChatEvent, ChatServer, WIDTH as CHAT_WIDTH};
-use crate::config::{Config, normalize_code};
+use crate::config::{self, Config, normalize_code};
 use crate::connect::{Connect, ConnectEvent};
 use crate::platform::{self, sounds::Sound};
 use crate::room::{Feed, Link, Member, MicSource, Options, Session, Snapshot};
 use crate::theme;
+use settings::{Section, Settings};
 use video::Video;
 
 /// O que mudou na sala entre duas notícias do motor e merece som (e aviso com a janela fechada).
@@ -88,12 +90,16 @@ actions!(
         ToggleFullscreen,
         Back,
         ToggleScreen,
-        ToggleCamera
+        ToggleCamera,
+        CloseSettings
     ]
 );
 
 /// Em tela cheia, os controles somem depois disto sem mexer o mouse.
 const CONTROLS: Duration = Duration::from_secs(2);
+
+/// Onde vale o Esc que fecha as Configurações.
+pub const SETTINGS_CONTEXT: &str = "Configuracoes";
 
 const SIDEBAR: Pixels = px(240.);
 const RAIL: Pixels = px(56.);
@@ -236,6 +242,7 @@ pub struct Peep {
     /// O chat da sala está aberto. Vale para as próximas salas também.
     chat_open: bool,
     connect: Option<Entity<Connect>>,
+    settings: Option<Settings>,
     room: Option<Active>,
     /// O campo de Entrar com código.
     code: Entity<InputState>,
@@ -257,8 +264,11 @@ pub struct Peep {
 impl Peep {
     pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (code, code_events) = Self::code_input(window, cx);
+        let config = Config::load(&path);
+        platform::sounds::set_enabled(config.sounds);
+        platform::set_notify(config.notifications);
         let mut this = Self {
-            config: Config::load(&path),
+            config,
             path,
             server: None,
             server_name: SharedString::default(),
@@ -266,6 +276,7 @@ impl Peep {
             collapsed: false,
             chat_open: false,
             connect: None,
+            settings: None,
             room: None,
             code,
             code_error: None,
@@ -319,6 +330,8 @@ impl Peep {
                 }
             }
         }
+        // Os campos das Configurações eram da janela antiga, e as texturas da prévia também.
+        self.settings = None;
         let typed = self.code.read(cx).value();
         (self.code, self._code_events) = Self::code_input(window, cx);
         self.code
@@ -339,7 +352,7 @@ impl Peep {
     }
 
     /// Consulta as salas a cada 5 s, como o admin faz. Trocar de servidor troca a consulta.
-    fn poll(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
         let (base, secret) = (
             self.config.api_url.clone(),
             self.config.invite_secret.clone(),
@@ -358,6 +371,10 @@ impl Peep {
                         && !name.is_empty()
                     {
                         this.server_name = name.clone().into();
+                        // A lista de servidores mostra o nome sem perguntar a cada um.
+                        if this.config.name_current(name) {
+                            this.save_soon(cx);
+                        }
                     }
                     this.server = Some(answer);
                     cx.notify();
@@ -380,6 +397,7 @@ impl Peep {
                     // Outro servidor, outra chave: a sala aberta era do anterior.
                     this.leave(None, cx);
                     this.config = (**config).clone();
+                    this.config.remember_current();
                     this.save_soon(cx);
                     this.poll(cx);
                 }
@@ -509,6 +527,11 @@ impl Peep {
 
     /// Abre e solta vídeos conforme o que a sala mostra, e passa a cada um o quadro mais novo.
     fn sync_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A prévia das Configurações mostra a minha câmera ligada.
+        let preview = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.section == Section::Voice);
         let Some(room) = &mut self.room else {
             return;
         };
@@ -526,6 +549,13 @@ impl Peep {
             .filter(|member| strip && member.camera && (!member.me || room.watching.is_none()))
             .map(|member| (member.identity.clone(), Feed::Camera))
             .chain(room.watching.clone())
+            .chain(
+                snapshot
+                    .members
+                    .iter()
+                    .find(|member| preview && member.me && member.camera)
+                    .map(|me| (me.identity.clone(), Feed::Camera)),
+            )
             .collect();
         for (_, video) in room.videos.extract_if(|key, _| !wanted.contains(key)) {
             video.release(window);
@@ -610,7 +640,10 @@ impl Peep {
         Options {
             muted: self.config.muted || self.config.deafened,
             deafened: self.config.deafened,
-            mic: MicSource::Default,
+            mic: MicSource::Device(self.config.mic.clone()),
+            output: self.config.output.clone(),
+            denoise: self.config.noise == config::Noise::Light,
+            camera: self.config.camera.clone(),
             volumes: self.saved_volumes(false),
             stream_volumes: self.saved_volumes(true),
         }
@@ -953,9 +986,10 @@ impl Render for Peep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_videos(window, cx);
         // O campo do Início e o botão Assistir somem ao entrar na sala e levam o foco junto: sem
-        // foco, F e Esc não chegam à sala.
+        // foco, F e Esc não chegam à sala. As Configurações têm o foco delas.
         if self.room.is_some()
             && self.connect.is_none()
+            && self.settings.is_none()
             && !window.has_active_dialog(cx)
             && !self.focus.contains_focused(window, cx)
         {
@@ -1017,7 +1051,7 @@ impl Render for Peep {
             .on_action(
                 cx.listener(|this, _: &ToggleScreen, window, cx| this.toggle_screen(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleCamera, _, _| this.toggle_camera()))
+            .on_action(cx.listener(|this, _: &ToggleCamera, window, _| this.toggle_camera(window)))
             .size_full()
             .flex()
             .bg(background)
@@ -1030,6 +1064,12 @@ impl Render for Peep {
                     .opacity(connecting.progress)
                     .child(connect.clone()),
             );
+        }
+        if self.settings.is_some() {
+            self.present_preview(window);
+        }
+        if let Some(settings) = &self.settings {
+            return root.child(self.settings_page(settings, cx));
         }
         if full {
             return root.child(self.stage(viewport, true, window, cx).size_full());

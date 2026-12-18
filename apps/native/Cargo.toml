@@ -26,6 +26,7 @@ livekit = { version = "0.14.0", features = ["rustls-tls-native-roots"] }
 # Já vem com o livekit: aqui só para dar nome ao erro de entrada recusada.
 livekit-signaling = "0.4.2"
 log = "0.4"
+nnnoiseless = { version = "0.5.2", default-features = false }
 nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "stream"] }
 # Já vem com o GPUI: desenha o ícone da bandeja a partir do SVG.
@@ -54,6 +55,7 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",

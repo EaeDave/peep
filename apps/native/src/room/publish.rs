@@ -69,6 +69,8 @@ struct Sound {
 struct CameraShare {
     id: u64,
     track: LocalVideoTrack,
+    /// A mesma fonte segue quando a pessoa troca de câmera.
+    video: NativeVideoSource,
     _capture: Camera,
 }
 
@@ -297,8 +299,13 @@ impl Engine {
 
     async fn stop_camera(&mut self, room: &Room) {
         self.state.send_modify(|snapshot| snapshot.camera = false);
-        if let Some(camera) = self.published.camera.take() {
-            unpublish(&room.local_participant(), camera.track.sid()).await;
+        if let Some(CameraShare {
+            track, _capture, ..
+        }) = self.published.camera.take()
+        {
+            // A câmera para antes: a prévia das Configurações pode querer o dispositivo já.
+            drop(_capture);
+            unpublish(&room.local_participant(), track.sid()).await;
         }
     }
 
@@ -320,11 +327,13 @@ impl Engine {
         );
         let id = self.published.next();
         let capture = Camera::start(
-            video.clone(),
+            self.camera.as_deref(),
+            Some(video.clone()),
             self.preview.clone(),
             stopper(stopped, Media::Camera(id)),
         );
-        let track = LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(video));
+        let track =
+            LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(video.clone()));
         // 720p a 30 fps com as camadas menores do simulcast para os blocos pequenos.
         let options = TrackPublishOptions {
             source: TrackSource::Camera,
@@ -343,6 +352,7 @@ impl Engine {
                 self.published.camera = Some(CameraShare {
                     id,
                     track,
+                    video,
                     _capture: capture,
                 })
             }
@@ -352,6 +362,35 @@ impl Engine {
                 self.media_error("Não deu para ligar a câmera nesta sala.");
             }
         }
+    }
+
+    /// Troca a câmera (`None` é a primeira do sistema). Ligada, a transmissão segue com a nova.
+    pub(super) fn choose_camera(&mut self, id: Option<String>, stopped: &Stopped) {
+        self.camera = id;
+        let Some(CameraShare {
+            track,
+            video,
+            _capture,
+            ..
+        }) = self.published.camera.take()
+        else {
+            return;
+        };
+        // Fecha antes de abrir: escolher a mesma câmera de novo a encontraria ocupada.
+        drop(_capture);
+        let id = self.published.next();
+        let capture = Camera::start(
+            self.camera.as_deref(),
+            Some(video.clone()),
+            self.preview.clone(),
+            stopper(stopped, Media::Camera(id)),
+        );
+        self.published.camera = Some(CameraShare {
+            id,
+            track,
+            video,
+            _capture: capture,
+        });
     }
 
     /// Uma captura parou sozinha: sai da sala também, com o aviso. Sem o som, a tela segue.

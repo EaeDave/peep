@@ -361,15 +361,22 @@ impl Peep {
         }
     }
 
-    pub(super) fn toggle_camera(&mut self) {
-        let Some(room) = &self.room else {
+    pub(super) fn toggle_camera(&mut self, window: &mut Window) {
+        // Como o botão Câmera: só com a sala conectada.
+        let Some(on) = self
+            .room
+            .as_ref()
+            .and_then(|room| room.snapshot.as_ref())
+            .filter(|snapshot| snapshot.link == room::Link::Connected)
+            .map(|snapshot| !snapshot.camera)
+        else {
             return;
         };
-        // Como o botão Câmera: só com a sala conectada.
-        if let (Some(session), Some(snapshot)) = (&room.session, &room.snapshot)
-            && snapshot.link == room::Link::Connected
-        {
-            session.set_camera(!snapshot.camera);
+        if on {
+            self.hold_preview(window);
+        }
+        if let Some(session) = self.room.as_ref().and_then(|room| room.session.as_ref()) {
+            session.set_camera(on);
         }
     }
 
