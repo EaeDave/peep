@@ -43,7 +43,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libglib2.0-dev libva-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+            pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libva-dev \
+            libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libclang-dev
           # webrtc-sys compiles against libwebrtc's hermetic libc++, which needs a newer clang than
           # Ubuntu's; it calls clang++ from PATH.
           curl -fsSL https://apt.llvm.org/llvm.sh -o llvm.sh
