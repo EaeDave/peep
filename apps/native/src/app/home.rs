@@ -71,9 +71,9 @@ impl Peep {
                             Button::new(SharedString::from(format!("entrar-{}", person.identity)))
                                 .outline()
                                 .label("Entrar")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.enter(code.clone(), window, cx)
-                                })),
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.enter(code.clone(), cx)),
+                                ),
                         )
                 })
                 .collect(),

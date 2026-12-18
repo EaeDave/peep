@@ -7,13 +7,23 @@ mod app;
 mod chat;
 mod config;
 mod connect;
+mod platform;
 mod room;
 mod theme;
 
+use std::time::Duration;
+
+use futures::StreamExt as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
+    App, AppContext as _, Bounds, Entity, Global, KeyBinding, QuitMode, TitlebarOptions,
+    WindowBounds, WindowOptions, actions, px, size,
 };
+
+use platform::single::{Claim, Message};
+use platform::sounds::{self, Sound};
+use platform::tray::{self, Tray};
+
+actions!(peep, [Quit]);
 
 struct Stderr;
 
@@ -31,6 +41,24 @@ impl log::Log for Stderr {
     fn flush(&self) {}
 }
 
+/// O que vive sem a janela. Com a bandeja, fechar a janela não fecha o app: a sala continua, e
+/// Abrir mostra o mesmo `Peep` numa janela nova.
+struct Shell {
+    /// Nasce com a primeira janela.
+    peep: Option<Entity<app::Peep>>,
+    tray: Option<Tray>,
+    /// Uma janela está abrindo: outro pedido não abre a segunda.
+    opening: bool,
+}
+
+impl Global for Shell {}
+
+impl Shell {
+    fn tray_shown(cx: &App) -> bool {
+        cx.global::<Self>().tray.as_ref().is_some_and(Tray::shown)
+    }
+}
+
 fn main() {
     log::set_logger(&Stderr).ok();
     let debug = std::env::var("PEEP_LOG").is_ok_and(|level| level == "debug");
@@ -40,47 +68,195 @@ fn main() {
         log::LevelFilter::Warn
     });
 
+    let background = std::env::args().skip(1).any(|arg| arg == "--background");
+    let mut incoming = match platform::single::claim() {
+        Claim::First(incoming) => incoming,
+        // O que já está rodando mostra a janela dele.
+        Claim::Second => return,
+    };
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
-        .run(|cx: &mut App| {
+        // Fechar a última janela só fecha o app sem bandeja: quem decide é o on_window_closed.
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            cx.set_app_identity(platform::APP_ID, "Peep");
             gpui_kit::init(cx);
             theme::init(cx);
-            cx.bind_keys([KeyBinding::new("ctrl-b", app::ToggleSidebar, None)]);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-b", app::ToggleSidebar, None),
+                KeyBinding::new("ctrl-q", Quit, None),
+            ]);
+            cx.on_action(|_: &Quit, cx| quit(cx));
+
+            let (events, mut tray_events) = futures::channel::mpsc::unbounded();
+            cx.set_global(Shell {
+                peep: None,
+                tray: tray::spawn(events),
+                opening: false,
+            });
+            // Sem bandeja não sobraria como abrir a janela de novo.
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
+                if cx.windows().is_empty() && !Shell::tray_shown(cx) {
+                    quit(cx);
+                }
+            })
+            .detach();
+            cx.on_system_notification_response(|_, cx| open(None, cx));
+            cx.spawn(async move |cx| {
+                while let Some(event) = tray_events.next().await {
+                    cx.update(|cx| match event {
+                        tray::Event::Open(token) => open(token, cx),
+                        tray::Event::ToggleAutostart => {
+                            if let Some(tray) = &cx.global::<Shell>().tray {
+                                tray.toggle_autostart();
+                            }
+                        }
+                        tray::Event::Quit => quit(cx),
+                    });
+                }
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                while let Some(Message::Open { activation_token }) = incoming.next().await {
+                    cx.update(|cx| open(activation_token, cx));
                 }
             })
             .detach();
 
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(720.)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(480.), px(360.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Peep".into()),
-                    ..Default::default()
-                }),
-                app_id: Some("peep".into()),
-                // O padrão do GPUI segura janela sem foco em 30 fps. Quem assiste uma tela enquanto
-                // joga em outra janela está exatamente nesse caso.
-                inactive_frame_interval: None,
-                ..Default::default()
-            };
-            let window = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| app::Peep::new(config::Config::path(), window, cx))
-            });
-            // Sem janela não há como usar nem fechar o app: melhor cair com o motivo.
-            cx.spawn(async move |_| {
-                if let Err(error) = window.await {
-                    eprintln!("erro ao abrir a janela: {error:#}");
-                    std::process::exit(1);
+            if !background {
+                return open(None, cx);
+            }
+            // No login o app pode subir antes da barra: espera um pouco a bandeja antes de
+            // desistir dela e mostrar a janela.
+            cx.spawn(async move |cx| {
+                for _ in 0..20 {
+                    if cx.update(|cx| Shell::tray_shown(cx)) {
+                        return;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
                 }
+                cx.update(|cx| open(None, cx));
             })
             .detach();
-            cx.activate(true);
         });
+}
+
+/// Mostra a janela: traz para a frente a que está aberta, ou abre outra com o mesmo `Peep`.
+fn open(activation_token: Option<String>, cx: &mut App) {
+    if let Some(window) = cx.windows().first() {
+        // Aqui o token não tem como chegar ao GPUI: sem ele o compositor pode só marcar a
+        // janela como urgente em vez de trazê-la.
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        return;
+    }
+    let shell = cx.global_mut::<Shell>();
+    if shell.opening {
+        return;
+    }
+    shell.opening = true;
+    cx.spawn(async move |cx| {
+        #[cfg(target_os = "linux")]
+        if let Some(token) = activation_token {
+            reconnect_with(token, cx).await;
+        }
+        // O Windows não usa token de ativação.
+        #[cfg(not(target_os = "linux"))]
+        let _ = activation_token;
+        cx.update(open_window);
+    })
+    .detach();
+}
+
+/// O GPUI só entrega o token de ativação do Wayland à primeira janela de cada conexão. Sem
+/// janela aberta, refazer a conexão com o token de quem pediu deixa a janela nova pegar o foco.
+#[cfg(target_os = "linux")]
+async fn reconnect_with(token: String, cx: &mut gpui_kit::AsyncApp) {
+    use gpui_kit::WindowingRequest;
+
+    let Some(mut environment) = cx.update(|cx| cx.graphical_environment()) else {
+        return;
+    };
+    if environment.wayland_display.is_none() {
+        return;
+    }
+    environment.activation_token = Some(token);
+    let headless = cx.update(|cx| cx.request_windowing(WindowingRequest::Headless));
+    if let Err(error) = headless.await {
+        log::warn!("token de ativação não aplicado: {error:#}");
+        return;
+    }
+    let windowed = cx.update(|cx| cx.request_windowing(WindowingRequest::Windowed(environment)));
+    if let Err(error) = windowed.await {
+        log::error!("sem conexão com a tela: {error:#}");
+    }
+}
+
+fn open_window(cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1280.), px(720.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(480.), px(360.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Peep".into()),
+            ..Default::default()
+        }),
+        app_id: Some("peep".into()),
+        // O padrão do GPUI segura janela sem foco em 30 fps. Quem assiste uma tela enquanto
+        // joga em outra janela está exatamente nesse caso.
+        inactive_frame_interval: None,
+        ..Default::default()
+    };
+    let peep = cx.global::<Shell>().peep.clone();
+    let window = gpui_kit::open_window(options, cx, move |window, cx| match peep {
+        Some(peep) => {
+            peep.update(cx, |peep, cx| peep.attach(window, cx));
+            peep
+        }
+        None => cx.new(|cx| app::Peep::new(config::Config::path(), window, cx)),
+    });
+    cx.spawn(async move |cx| match window.await {
+        Ok((_, peep)) => cx.update(|cx| {
+            let shell = cx.global_mut::<Shell>();
+            shell.peep = Some(peep);
+            shell.opening = false;
+        }),
+        // Sem janela não há como usar o app: melhor cair com o motivo.
+        Err(error) => {
+            eprintln!("erro ao abrir a janela: {error:#}");
+            std::process::exit(1);
+        }
+    })
+    .detach();
+    cx.activate(true);
+}
+
+/// Fecha o app. Numa sala, o som de saída toca antes, como o cliente web faz ao fechar.
+fn quit(cx: &mut App) {
+    // Solto, o ícone sai da bandeja na hora (no Windows ficaria até passar o mouse por cima).
+    cx.global_mut::<Shell>().tray = None;
+    let in_room = cx
+        .global::<Shell>()
+        .peep
+        .as_ref()
+        .is_some_and(|peep| peep.read(cx).in_room());
+    if !in_room {
+        return cx.quit();
+    }
+    cx.spawn(async |cx| {
+        sounds::play_and_wait(Sound::SelfLeave).await;
+        // O último pedaço ainda está no buffer da saída quando a mistura termina.
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(150))
+            .await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
