@@ -21,7 +21,13 @@ services:
       ADMIN_USER: "${ADMIN_USER:-}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       DISCORD_WEBHOOK_URL: "${DISCORD_WEBHOOK_URL:-}"
+      # Optional name clients show for this server (they fall back to the host).
+      SERVER_NAME: "${SERVER_NAME:-}"
+      # Fixed rooms (fixed-rooms.json) live here; the volume keeps them across deploys.
+      DATA_DIR: "/data"
       PORT: "8080"
+    volumes:
+      - room-api-data:/data
 
   web:
     build:
@@ -31,3 +37,6 @@ services:
     restart: unless-stopped
     expose:
       - "8080"
+
+volumes:
+  room-api-data:

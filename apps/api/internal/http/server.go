@@ -23,7 +23,9 @@ type Config struct {
 	APIKey, APISecret string
 	InviteSecret      string
 	PublicWSURL       string
-	AllowedOrigins    []string
+	// ServerName is shown by clients in the room list; empty means "use the host".
+	ServerName     string
+	AllowedOrigins []string
 	// Admin panel; disabled (routes absent) unless both are set.
 	AdminUser, AdminPassword string
 	DiscordWebhookURL        string
@@ -57,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("POST /webhooks/livekit", s.livekitWebhook)
+	mux.Handle("GET /rooms", s.auth(s.listRooms))
 	mux.Handle("POST /rooms", s.auth(s.createRoom))
 	mux.Handle("POST /rooms/{code}/join", s.auth(s.joinRoom))
 	mux.Handle("GET /rooms/{code}", s.auth(s.getRoom))
@@ -69,6 +72,8 @@ func (s *Server) Handler() http.Handler {
 	if s.adminEnabled() {
 		mux.HandleFunc("POST /admin/login", s.adminLogin)
 		mux.Handle("GET /admin/rooms", s.adminAuth(s.adminRooms))
+		mux.Handle("POST /admin/rooms", s.adminAuth(s.adminCreateFixed))
+		mux.Handle("DELETE /admin/rooms/{code}", s.adminAuth(s.adminDeleteFixed))
 		mux.Handle("POST /admin/rooms/{code}/close", s.adminAuth(s.adminClose))
 		mux.Handle("POST /admin/rooms/{code}/kick", s.adminAuth(s.adminKick))
 	}
@@ -93,6 +98,23 @@ func readName(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	return name, true
+}
+
+// listRooms shows who is where to anyone holding the invite secret.
+func (s *Server) listRooms(w http.ResponseWriter, r *http.Request) {
+	out, err := s.collectRooms(r.Context())
+	if err != nil {
+		slog.Warn("list rooms: livekit", "err", err)
+		writeErr(w, http.StatusBadGateway, "livekit unavailable")
+		return
+	}
+	for i := range out {
+		out[i].CreatedAt = time.Time{}
+		for j := range out[i].People {
+			out[i].People[j].JoinedAt = time.Time{}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": s.cfg.ServerName, "rooms": out})
 }
 
 func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
@@ -202,26 +224,37 @@ func (s *Server) SweepLoop(ctx context.Context, every time.Duration) {
 		s.rl.prune(time.Now())
 		s.loginRL.prune(time.Now())
 		s.chatRL.prune(time.Now())
-		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		res, err := s.lk.ListRooms(lctx, &livekit.ListRoomsRequest{})
-		cancel()
-		if err != nil {
-			// Without LiveKit's view we can't tell empty rooms apart; only skip this round.
-			slog.Warn("sweep: livekit list rooms", "err", err)
-			continue
-		}
-		live := make(map[string]bool, len(res.Rooms))
-		for _, rm := range res.Rooms {
-			live[rm.Name] = true
-		}
-		for _, code := range s.store.Sweep(time.Now(), live) {
-			slog.Info("sweep", "code", code)
-			s.chat.Delete(code)
-			if !live[code] {
-				if err := s.notifyDiscord(ctx, "🔴 Sala "+code+" encerrada (código expirado sem sala ativa)."); err != nil {
-					slog.Warn("sweep: discord", "err", err)
-				}
+		s.sweep(ctx)
+	}
+}
+
+func (s *Server) sweep(ctx context.Context) {
+	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	res, err := s.lk.ListRooms(lctx, &livekit.ListRoomsRequest{})
+	cancel()
+	if err != nil {
+		// Without LiveKit's view we can't tell empty rooms apart; only skip this round.
+		slog.Warn("sweep: livekit list rooms", "err", err)
+		return
+	}
+	live := make(map[string]bool, len(res.Rooms))
+	for _, rm := range res.Rooms {
+		live[rm.Name] = true
+	}
+	for _, code := range s.store.Sweep(time.Now(), live) {
+		slog.Info("sweep", "code", code)
+		s.chat.Delete(code)
+		if !live[code] {
+			if err := s.notifyDiscord(ctx, "🔴 Sala "+code+" encerrada (código expirado sem sala ativa)."); err != nil {
+				slog.Warn("sweep: discord", "err", err)
 			}
+		}
+	}
+	// A fixed room outlives its calls but its chat does not: LiveKit drops the
+	// room empty_timeout after the last person leaves, like a temporary one.
+	for _, f := range s.store.Fixed() {
+		if !live[f.Code] {
+			s.chat.Delete(f.Code)
 		}
 	}
 }
@@ -246,7 +279,7 @@ func (s *Server) cors(h http.Handler) http.Handler {
 				if o == a {
 					w.Header().Set("Access-Control-Allow-Origin", o)
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 					w.Header().Set("Access-Control-Max-Age", "600")
 					w.Header().Add("Vary", "Origin")
 					break
@@ -267,6 +300,8 @@ func (s *Server) rateLimit(h http.Handler) http.Handler {
 		var l *limiter
 		switch {
 		case p == "/healthz" || p == "/webhooks/livekit" || strings.HasPrefix(p, "/files/"):
+		case r.Method == http.MethodGet && p == "/rooms":
+			l = s.chatRL // clients poll the list every 5 s; that must not eat the join/create budget
 		case strings.HasSuffix(p, "/messages") || strings.HasSuffix(p, "/files"):
 			l = s.chatRL // chatting needs more than the join/create budget
 		default:
