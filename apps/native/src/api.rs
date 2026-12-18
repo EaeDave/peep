@@ -54,7 +54,7 @@ pub enum Error {
 pub static RUNTIME: LazyLock<tokio::runtime::Runtime> =
     LazyLock::new(|| tokio::runtime::Runtime::new().expect("tokio não subiu"));
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .build()

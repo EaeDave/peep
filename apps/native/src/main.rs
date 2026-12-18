@@ -6,6 +6,7 @@ mod api;
 mod app;
 mod config;
 mod connect;
+mod room;
 mod theme;
 
 use gpui_kit::{
