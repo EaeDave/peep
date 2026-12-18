@@ -65,7 +65,9 @@ done
 (cd "$tmp" && grep -E '  (peep-linux-x86_64|peep\.desktop|peep\.png)$' SHA256SUMS | sha256sum --check --strict --quiet) \
   || fail 'Checksum mismatch; nothing was installed.'
 [[ $(grep -cE '  (peep-linux-x86_64|peep\.desktop|peep\.png)$' "$tmp/SHA256SUMS") == 3 ]] || fail 'SHA256SUMS is incomplete; nothing was installed.'
-if command -v minisign >/dev/null; then
+# `minisign -v` and not `command -v`: a version-manager shim with no version set is on the PATH but
+# does not run, and would read as a bad signature.
+if minisign -v >/dev/null 2>&1; then
   minisign -V -q -P "$pubkey" -m "$tmp/peep-linux-x86_64" -x "$tmp/peep-linux-x86_64.minisig" \
     || fail 'Invalid signature; nothing was installed.'
 else
