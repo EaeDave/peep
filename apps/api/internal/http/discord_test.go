@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/livekit/protocol/auth"
-	"peep/api/internal/rooms"
+	"peep/api/internal/chat"
 )
 
 func TestDiscordLifecycle(t *testing.T) {
@@ -38,9 +38,13 @@ func TestDiscordLifecycle(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer discord.Close()
-	store := rooms.NewStore()
+	store := newStore(t)
+	chats, err := chat.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := Config{APIKey: "key", APISecret: "secretsecretsecretsecretsecret12", InviteSecret: "inv", DiscordWebhookURL: discord.URL}
-	h := New(cfg, store, nil, nil).Handler()
+	h := New(cfg, store, nil, chats).Handler()
 	req := httptest.NewRequest("POST", "/rooms", strings.NewReader(`{"name":"Rafa @everyone"}`))
 	req.Header.Set("Authorization", "Bearer inv")
 	res := httptest.NewRecorder()
@@ -66,6 +70,9 @@ func TestDiscordLifecycle(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w.Code
+	}
+	if _, err := chats.Post(created.Code, "Rafa", "rafa-1", "oi", "", time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	if c := send("fake", "participant_joined", false); c != 401 || len(messages) != 1 {
 		t.Fatal("unsigned event accepted")
@@ -93,10 +100,13 @@ func TestDiscordLifecycle(t *testing.T) {
 	if store.Exists(created.Code, time.Now()) {
 		t.Fatal("finished room remains accessible")
 	}
+	if len(chats.History(created.Code)) != 0 {
+		t.Fatal("finished room kept its chat")
+	}
 	// Secret-bearing transport errors must not escape to callers/logs.
 	cfg.DiscordWebhookURL = "http://127.0.0.1:1/secret-token"
 	s := New(cfg, store, nil, nil)
-	err := s.notifyDiscord(httptest.NewRequest("GET", "/", nil).Context(), "test")
+	err = s.notifyDiscord(httptest.NewRequest("GET", "/", nil).Context(), "test")
 	if err == nil || strings.Contains(err.Error(), "secret-token") {
 		t.Fatal("secret URL leaked")
 	}

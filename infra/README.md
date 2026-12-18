@@ -85,6 +85,20 @@ Dynamic Configurations). O Traefik recarrega sozinho.
 - Se a API reiniciar, salas ainda vivas no LiveKit são reconhecidas na próxima
   entrada (o código é recuperado consultando o LiveKit); sem banco de dados.
 
+### Lista de salas e salas fixas
+
+`GET /rooms` (com a chave de convite) lista as salas e quem está em cada uma; o
+cliente consulta a cada 5 s. Salas fixas têm nome, nunca expiram e aparecem
+mesmo vazias; o chat delas é apagado quando a sala esvazia. São criadas e
+removidas pelo administrador (`POST /admin/rooms` com `{"name"}`,
+`DELETE /admin/rooms/{code}`).
+
+- `DATA_DIR` (padrão `data`; `/data` no compose): pasta onde a API grava
+  `fixed-rooms.json`. O compose monta nela o volume `room-api-data`, que mantém
+  as salas fixas entre deploys. Sem o volume, elas somem a cada deploy.
+- `SERVER_NAME` (opcional): nome do servidor mostrado pelos clientes na lista de
+  salas. Vazio, o cliente mostra o host.
+
 ### Notificações do Discord
 
 Na aplicação API/site, configure `DISCORD_WEBHOOK_URL` no Coolify. A URL é secreta

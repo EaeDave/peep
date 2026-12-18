@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -86,63 +87,133 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": s.signAdmin(exp), "expiresAt": exp.UTC()})
 }
 
-type adminPerson struct {
+// roomPerson and roomInfo serve both room lists. The times are for the admin
+// panel: GET /rooms zeroes them, which omits them from its JSON.
+type roomPerson struct {
 	Identity string    `json:"identity"`
 	Name     string    `json:"name"`
-	JoinedAt time.Time `json:"joinedAt"`
+	JoinedAt time.Time `json:"joinedAt,omitzero"`
 	Mic      bool      `json:"mic"`
 	Camera   bool      `json:"camera"`
 	Screen   bool      `json:"screen"`
 }
 
-type adminRoom struct {
-	Code      string        `json:"code"`
-	CreatedAt time.Time     `json:"createdAt"`
-	People    []adminPerson `json:"people"`
+type roomInfo struct {
+	Code      string       `json:"code"`
+	Name      string       `json:"name"`
+	Fixed     bool         `json:"fixed"`
+	CreatedAt time.Time    `json:"createdAt,omitzero"`
+	People    []roomPerson `json:"people"`
 }
 
-// adminRooms lists LiveKit's live rooms with their participants (no storage:
-// everything comes from LiveKit, plus the code's creation time from memory).
-func (s *Server) adminRooms(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+// collectRooms returns every fixed room in creation order (even when empty),
+// then LiveKit's other live rooms, oldest first, each with its participants.
+// Only the fixed rooms are stored; everything else comes from LiveKit.
+func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	res, err := s.lk.ListRooms(ctx, &livekit.ListRoomsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	fixed := s.store.Fixed()
+	out := make([]roomInfo, len(fixed), len(fixed)+len(res.Rooms))
+	at := make(map[string]int, len(fixed))
+	for i, f := range fixed {
+		out[i] = roomInfo{Code: f.Code, Name: f.Name, Fixed: true, CreatedAt: f.CreatedAt, People: []roomPerson{}}
+		at[f.Code] = i
+	}
+	for _, rm := range res.Rooms {
+		i, ok := at[rm.Name]
+		if !ok {
+			i = len(out)
+			out = append(out, roomInfo{Code: rm.Name, CreatedAt: time.Unix(rm.CreationTime, 0).UTC(), People: []roomPerson{}})
+			if t, ok := s.store.CreatedAt(rm.Name); ok {
+				out[i].CreatedAt = t.UTC()
+			}
+		}
+		ps, err := s.lk.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: rm.Name})
+		if err != nil {
+			slog.Warn("rooms: livekit list participants", "room", rm.Name, "err", err)
+			continue
+		}
+		people := out[i].People
+		for _, p := range ps.Participants {
+			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC()}
+			for _, t := range p.Tracks {
+				on := !t.Muted
+				switch t.Source {
+				case livekit.TrackSource_MICROPHONE:
+					rp.Mic = rp.Mic || on
+				case livekit.TrackSource_CAMERA:
+					rp.Camera = rp.Camera || on
+				case livekit.TrackSource_SCREEN_SHARE:
+					rp.Screen = true
+				}
+			}
+			people = append(people, rp)
+		}
+		sort.Slice(people, func(a, b int) bool { return people[a].JoinedAt.Before(people[b].JoinedAt) })
+		out[i].People = people
+	}
+	temp := out[len(fixed):]
+	sort.Slice(temp, func(a, b int) bool { return temp[a].CreatedAt.Before(temp[b].CreatedAt) })
+	return out, nil
+}
+
+// adminRooms lists the rooms with their creation and join times.
+func (s *Server) adminRooms(w http.ResponseWriter, r *http.Request) {
+	out, err := s.collectRooms(r.Context())
 	if err != nil {
 		slog.Warn("admin: livekit list rooms", "err", err)
 		writeErr(w, http.StatusBadGateway, "livekit unavailable")
 		return
 	}
-	out := make([]adminRoom, 0, len(res.Rooms))
-	for _, rm := range res.Rooms {
-		room := adminRoom{Code: rm.Name, CreatedAt: time.Unix(rm.CreationTime, 0).UTC(), People: []adminPerson{}}
-		if t, ok := s.store.CreatedAt(rm.Name); ok {
-			room.CreatedAt = t.UTC()
-		}
-		ps, err := s.lk.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: rm.Name})
-		if err != nil {
-			slog.Warn("admin: livekit list participants", "room", rm.Name, "err", err)
-		} else {
-			for _, p := range ps.Participants {
-				ap := adminPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC()}
-				for _, t := range p.Tracks {
-					on := !t.Muted
-					switch t.Source {
-					case livekit.TrackSource_MICROPHONE:
-						ap.Mic = ap.Mic || on
-					case livekit.TrackSource_CAMERA:
-						ap.Camera = ap.Camera || on
-					case livekit.TrackSource_SCREEN_SHARE:
-						ap.Screen = true
-					}
-				}
-				room.People = append(room.People, ap)
-			}
-			sort.Slice(room.People, func(i, j int) bool { return room.People[i].JoinedAt.Before(room.People[j].JoinedAt) })
-		}
-		out = append(out, room)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	writeJSON(w, http.StatusOK, map[string]any{"rooms": out})
+}
+
+// adminCreateFixed adds a named room that always exists.
+func (s *Server) adminCreateFixed(w http.ResponseWriter, r *http.Request) {
+	var b nameBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&b); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	f, err := s.store.AddFixed(b.Name, time.Now())
+	switch {
+	case errors.Is(err, rooms.ErrBadName):
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, rooms.ErrNameTaken):
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		slog.Error("admin: save fixed rooms", "err", err)
+		writeErr(w, http.StatusInternalServerError, "could not save room")
+		return
+	}
+	slog.Info("admin created fixed room", "code", f.Code, "name", f.Name, "ip", clientIP(r))
+	writeJSON(w, http.StatusCreated, map[string]string{"code": f.Code, "name": f.Name})
+}
+
+// adminDeleteFixed removes a fixed room for good, then closes it like any other.
+func (s *Server) adminDeleteFixed(w http.ResponseWriter, r *http.Request) {
+	code, ok := adminCode(w, r)
+	if !ok {
+		return
+	}
+	removed, err := s.store.RemoveFixed(code)
+	if err != nil {
+		slog.Error("admin: save fixed rooms", "err", err)
+		writeErr(w, http.StatusInternalServerError, "could not delete room")
+		return
+	}
+	if !removed {
+		writeErr(w, http.StatusNotFound, "room not found")
+		return
+	}
+	slog.Info("admin deleted fixed room", "code", code, "ip", clientIP(r))
+	s.adminClose(w, r)
 }
 
 // adminCode only normalizes: the room may be live in LiveKit even when the
@@ -155,7 +226,8 @@ func adminCode(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return code, ok
 }
 
-// adminClose disconnects everyone and invalidates the code.
+// adminClose disconnects everyone, deletes the chat and invalidates the code
+// (a fixed room keeps its code: store.Delete does not touch it).
 func (s *Server) adminClose(w http.ResponseWriter, r *http.Request) {
 	code, ok := adminCode(w, r)
 	if !ok {

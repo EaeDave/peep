@@ -106,6 +106,7 @@ func (s *Server) livekitWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if event.Event == "room_finished" {
 		s.store.Delete(code)
+		s.chat.Delete(code) // a fixed room survives Delete; its chat ends with the call
 	}
 	if s.discord.seen == nil {
 		s.discord.seen = make(map[string]time.Time)
