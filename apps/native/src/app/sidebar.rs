@@ -158,7 +158,7 @@ impl Peep {
         let enter = Button::new(SharedString::from(format!("sala-{}", room.code)))
             .ghost()
             .selected(open.is_some())
-            .on_click(cx.listener(move |this, _, window, cx| this.enter(code.clone(), window, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.enter(code.clone(), cx)));
         let icon = Icon::new(IconName::Volume2).text_color(muted);
         if rail {
             return enter
@@ -344,7 +344,7 @@ impl Peep {
             .ghost()
             .icon(Icon::new(IconName::LogOut).text_color(rgb(theme::LIVE)))
             .tooltip("Sair da sala")
-            .on_click(cx.listener(|this, _, window, cx| this.leave(None, window, cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.leave(None, cx)));
         let panel = h_flex().flex_shrink_0().border_t_1().border_color(line);
         if rail {
             return panel.justify_center().py_2().child(leave);

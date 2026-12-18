@@ -163,16 +163,7 @@ pub struct Peep {
 
 impl Peep {
     pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let code = cx.new(|cx| InputState::new(window, cx).placeholder("XXX-XXX"));
-        let code_events = cx.subscribe_in(
-            &code,
-            window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.enter_typed(window, cx),
-                InputEvent::Change if this.code_error.take().is_some() => cx.notify(),
-                _ => {}
-            },
-        );
+        let (code, code_events) = Self::code_input(window, cx);
         let mut this = Self {
             config: Config::load(&path),
             path,
@@ -199,6 +190,44 @@ impl Peep {
             this.open_connect(window, cx);
         }
         this
+    }
+
+    /// O campo de Entrar com código. Ele é da janela em que nasce.
+    fn code_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder("XXX-XXX"));
+        let events =
+            cx.subscribe_in(
+                &code,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.enter_typed(window, cx),
+                    InputEvent::Change if this.code_error.take().is_some() => cx.notify(),
+                    _ => {}
+                },
+            );
+        (code, events)
+    }
+
+    /// A janela foi fechada para a bandeja e abriu de novo: o que era da anterior (campos e o
+    /// foco) é refeito nesta. A sala não depende da janela e segue igual.
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.code.read(cx).value();
+        (self.code, self._code_events) = Self::code_input(window, cx);
+        self.code
+            .update(cx, |input, cx| input.set_value(typed, window, cx));
+        if self.connect.is_some() {
+            self.open_connect(window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Fechar o app numa sala é sair dela.
+    pub fn in_room(&self) -> bool {
+        self.room.is_some()
     }
 
     /// Consulta as salas a cada 5 s, como o admin faz. Trocar de servidor troca a consulta.
@@ -289,7 +318,7 @@ impl Peep {
     }
 
     /// Entra na sala `code`, saindo da que estiver aberta.
-    fn enter(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn enter(&mut self, code: String, cx: &mut Context<Self>) {
         if self.room.as_ref().is_some_and(|room| room.code == code) {
             return;
         }
@@ -301,7 +330,8 @@ impl Peep {
             code.clone(),
             self.config.name.clone(),
         );
-        let run = cx.spawn_in(window, async move |this, cx| {
+        // Fora da janela: com ela fechada na bandeja a sala continua e segue mandando notícias.
+        let run = cx.spawn(async move |this, cx| {
             let session = match asked.await {
                 // Lido só agora: microfone e som podem ter mudado durante a espera.
                 Ok(join) => match this.update(cx, |this, _| this.options()) {
@@ -314,10 +344,8 @@ impl Peep {
                         api::Error::Key => "Chave recusada",
                         api::Error::Offline => "Servidor não respondeu",
                     };
-                    this.update_in(cx, |this, window, cx| {
-                        this.leave(Some(reason.into()), window, cx)
-                    })
-                    .ok();
+                    this.update(cx, |this, cx| this.leave(Some(reason.into()), cx))
+                        .ok();
                     return;
                 }
             };
@@ -332,8 +360,7 @@ impl Peep {
             }
             loop {
                 let snapshot = snapshots.borrow_and_update().clone();
-                let applied =
-                    this.update_in(cx, |this, window, cx| this.apply(snapshot, window, cx));
+                let applied = this.update(cx, |this, cx| this.apply(snapshot, cx));
                 if applied.is_err() || snapshots.changed().await.is_err() {
                     return;
                 }
@@ -368,20 +395,23 @@ impl Peep {
         }
     }
 
-    /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso.
-    fn leave(&mut self, reason: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso na janela, se
+    /// ela estiver aberta.
+    fn leave(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         self.room = None;
         if let Some(reason) = reason {
-            window.push_notification(reason, cx);
+            cx.with_window(cx.entity_id(), |window, cx| {
+                window.push_notification(reason, cx)
+            });
         }
         cx.notify();
     }
 
     /// Uma notícia do motor da sala.
-    fn apply(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         if let Link::Closed(reason) = &snapshot.link {
             let reason = reason.clone().map(SharedString::from);
-            return self.leave(reason, window, cx);
+            return self.leave(reason, cx);
         }
         let Some(room) = &mut self.room else {
             return;
@@ -500,7 +530,7 @@ impl Peep {
         self._creating = Some(cx.spawn_in(window, async move |this, cx| {
             let created = asked.await;
             this.update_in(cx, |this, window, cx| match created {
-                Ok(code) => this.enter(code, window, cx),
+                Ok(code) => this.enter(code, cx),
                 Err(_) => window.push_notification("A sala não foi criada", cx),
             })
             .ok();
@@ -513,7 +543,7 @@ impl Peep {
             Some(code) => {
                 self.code
                     .update(cx, |input, cx| input.set_value("", window, cx));
-                self.enter(code, window, cx);
+                self.enter(code, cx);
             }
             None => {
                 self.code_error = Some("Código inválido");
