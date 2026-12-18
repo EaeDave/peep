@@ -39,6 +39,12 @@ enum Event {
 /// Compara a sala antes e depois. Antes de conectar não há "antes": quem já estava não conta
 /// como entrando.
 fn events(before: Option<&Snapshot>, after: &Snapshot) -> Vec<Event> {
+    // Numa reconexão a lista pode esvaziar e voltar: ninguém entra nem sai de verdade.
+    if before.is_some_and(|before| before.link == Link::Reconnecting)
+        || after.link == Link::Reconnecting
+    {
+        return Vec::new();
+    }
     let connected = |snapshot: &Snapshot| snapshot.link != Link::Connecting;
     let Some(before) = before.filter(|before| connected(before)) else {
         return if connected(after) {
@@ -863,9 +869,10 @@ mod tests {
         );
         let after = snapshot(Link::Connected, &[("Davi", false), ("Léo", false)]);
         assert_eq!(events(Some(&later), &after), [Event::Left("Ana".into())]);
-        // Reconectando a lista não muda: nada toca.
-        let reconnecting = snapshot(Link::Reconnecting, &[("Davi", false), ("Léo", false)]);
-        assert_eq!(events(Some(&after), &reconnecting), []);
+        // Reconectando, a lista some e volta: nada toca.
+        assert_eq!(events(Some(&after), &snapshot(Link::Reconnecting, &[])), []);
+        let back = snapshot(Link::Connected, &[("Davi", false), ("Léo", false)]);
+        assert_eq!(events(Some(&snapshot(Link::Reconnecting, &[])), &back), []);
     }
 
     #[test]

@@ -51,7 +51,8 @@ fn entry() -> Option<PathBuf> {
 #[cfg(target_os = "linux")]
 fn entry_in(config_home: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
     let dir = config_home
-        .filter(|dir| !dir.is_empty()) // vazia vale como ausente, como em config.rs
+        // Vazia ou relativa vale como ausente, como manda a especificação do XDG.
+        .filter(|dir| PathBuf::from(dir).is_absolute())
         .map(PathBuf::from)
         .or_else(|| Some(home?.join(".config")))?;
     Some(dir.join("autostart").join("peep.desktop"))
@@ -124,6 +125,10 @@ mod tests {
         );
         assert_eq!(
             entry_in(Some("".into()), home.clone()),
+            Some(PathBuf::from("/home/ana/.config/autostart/peep.desktop"))
+        );
+        assert_eq!(
+            entry_in(Some("conf".into()), home.clone()),
             Some(PathBuf::from("/home/ana/.config/autostart/peep.desktop"))
         );
         assert_eq!(
