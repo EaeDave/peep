@@ -111,6 +111,12 @@ try {
     $shortcut.TargetPath = $target
     $shortcut.WorkingDirectory = $directory
     $shortcut.Save()
+    # Private-room links (peep://) open the app, for this user only; the app also registers itself on startup.
+    $classes = 'HKCU:\Software\Classes\peep'
+    New-Item -Path "$classes\shell\open\command" -Force | Out-Null
+    Set-ItemProperty -LiteralPath $classes -Name '(default)' -Value 'URL:Peep'
+    Set-ItemProperty -LiteralPath $classes -Name 'URL Protocol' -Value ''
+    Set-ItemProperty -LiteralPath "$classes\shell\open\command" -Name '(default)' -Value "`"$target`" `"%1`""
     $version = if ($release) { $release.tag_name } else { '(latest)' }
     Write-Host "Peep $version installed. Open it from the Start menu. Existing configuration was preserved."
 } finally {

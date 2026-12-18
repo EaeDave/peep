@@ -99,6 +99,10 @@ mv -f "$tmp/peep-linux-x86_64" "$bin_dir/.peep.new"
 mv -f "$bin_dir/.peep.new" "$bin_dir/peep"
 mv -f "$tmp/peep.desktop" "$data/applications/peep.desktop"
 mv -f "$tmp/peep.png" "$data/icons/hicolor/256x256/apps/peep.png"
+# Private-room links (peep://) open the app; it also registers itself on startup.
+if command -v xdg-mime >/dev/null; then
+  xdg-mime default peep.desktop x-scheme-handler/peep >/dev/null 2>&1 || true
+fi
 
 # The old Omarchy bar plugin is replaced by the app; only its own directory goes.
 plugin=$config_root/omarchy/plugins/peep

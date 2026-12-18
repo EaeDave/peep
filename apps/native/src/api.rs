@@ -130,16 +130,18 @@ pub async fn create(
     send(request, secret, false).await
 }
 
-/// Troca o link da sala privada `code`: o antigo para de valer na hora.
-pub async fn new_link(base: String, secret: String, code: String) -> Result<String, Error> {
-    #[derive(Deserialize)]
-    struct Link {
-        link: String,
-    }
+/// O link novo de uma sala privada, e a chave de convidado que vale com ele.
+#[derive(Debug, Deserialize)]
+pub struct NewLink {
+    pub link: String,
+    pub guest: String,
+}
+
+/// Troca o link da sala privada `code`: o antigo para de valer na hora, e a chave de convidado
+/// dele também.
+pub async fn new_link(base: String, secret: String, code: String) -> Result<NewLink, Error> {
     let request = HTTP.post(format!("{base}/rooms/{code}/link"));
-    send::<Link>(request, secret, true)
-        .await
-        .map(|answer| answer.link)
+    send(request, secret, true).await
 }
 
 /// A entrada pelo link de uma sala privada.

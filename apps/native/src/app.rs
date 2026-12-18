@@ -103,6 +103,9 @@ actions!(
     ]
 );
 
+/// O tópico em que a room-api avisa a sala do link novo.
+const LINK_TOPIC: &str = "peep.link";
+
 /// Em tela cheia, os controles somem depois disto sem mexer o mouse.
 const CONTROLS: Duration = Duration::from_secs(2);
 
@@ -1079,6 +1082,15 @@ impl Peep {
         {
             room._data = Some(cx.spawn(async move |this, cx| {
                 while let Some(packet) = data.recv().await {
+                    // Só o servidor (sem remetente) troca o link.
+                    if packet.topic.as_deref() == Some(LINK_TOPIC) && packet.from.is_none() {
+                        let changed =
+                            this.update(cx, |this, cx| this.link_changed(&packet.payload, cx));
+                        if changed.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     // Os tópicos que a room-api e o chat usam; outros recursos usarão outros.
                     if !matches!(packet.topic.as_deref(), Some("chat" | "typing")) {
                         continue;
@@ -1336,6 +1348,62 @@ impl Peep {
         }
     }
 
+    /// Alguém trocou o link da sala privada: a chave de convidado do link antigo parou de valer.
+    /// Entrar pelo link novo traz a nova; a entrada no LiveKit que vem junto fica sem uso.
+    fn link_changed(&mut self, payload: &[u8], cx: &mut Context<Self>) {
+        #[derive(serde::Deserialize)]
+        struct Changed {
+            link: String,
+        }
+        let (Ok(Changed { link }), Some(open)) = (
+            serde_json::from_slice::<Changed>(payload),
+            self.room.as_ref(),
+        ) else {
+            return;
+        };
+        let Some(private) = self
+            .private
+            .as_mut()
+            .filter(|private| private.code == open.code && private.link != link)
+        else {
+            // O meu próprio Trocar link já guardou os dois.
+            return;
+        };
+        private.link = link.clone();
+        let (code, asked) = (
+            private.code.clone(),
+            api::invite(private.api_url.clone(), link, self.config.name.clone()),
+        );
+        self._linking = Some(cx.spawn(async move |this, cx| {
+            let invited = asked.await;
+            this.update(cx, |this, cx| {
+                if let Ok(invited) = invited {
+                    this.set_bearer(&code, invited.guest, cx);
+                }
+                this._linking = None;
+            })
+            .ok();
+        }));
+    }
+
+    /// Guarda a chave de convidado nova da sala privada `code`, e o chat aberto passa a usá-la.
+    // shortcut: a miniatura da tela segue com a chave da entrada e para depois de uma troca de
+    // link; ninguém a vê numa sala que não está na lista. Levar a chave ao motor se isso mudar.
+    fn set_bearer(&mut self, code: &str, bearer: String, cx: &mut Context<Self>) {
+        let Some(private) = self.private.as_mut().filter(|private| private.code == code) else {
+            return;
+        };
+        private.bearer = bearer.clone();
+        if let Some(chat) = self
+            .room
+            .as_ref()
+            .filter(|room| room.code == code)
+            .and_then(|room| room.chat.clone())
+        {
+            chat.update(cx, |chat, _| chat.set_secret(bearer));
+        }
+    }
+
     /// Trocar link: o antigo para de valer na hora, quem está dentro fica, e o novo é copiado.
     fn new_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(private) = &self.private else {
@@ -1351,8 +1419,9 @@ impl Peep {
             let answer = asked.await;
             this.update_in(cx, |this, window, cx| {
                 match (answer, this.private.as_mut()) {
-                    (Ok(link), Some(private)) if private.code == code => {
-                        private.link = link;
+                    (Ok(answer), Some(private)) if private.code == code => {
+                        private.link = answer.link;
+                        this.set_bearer(&code, answer.guest, cx);
                         this.copy_link(window, cx);
                     }
                     (Ok(_), _) => {}
