@@ -935,9 +935,13 @@ impl Engine {
                     Some(RoomEvent::Reconnecting) => self
                         .state
                         .send_modify(|snapshot| snapshot.link = Link::Reconnecting),
-                    Some(RoomEvent::Reconnected) => self
-                        .state
-                        .send_modify(|snapshot| snapshot.link = Link::Connected),
+                    Some(RoomEvent::Reconnected) => {
+                        self.state
+                            .send_modify(|snapshot| snapshot.link = Link::Connected);
+                        // Uma reconexão completa entra como sessão nova, sem os atributos: manda
+                        // de novo o que assisto e se desliguei o som.
+                        self.told.send_modify(|_| ());
+                    }
                     Some(RoomEvent::TrackPublished { .. }) => self.reconcile(room),
                     // Voz ou som de tela: só esses dois são assinados.
                     Some(RoomEvent::TrackSubscribed {
