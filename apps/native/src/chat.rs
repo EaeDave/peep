@@ -1,8 +1,6 @@
 //! O chat da sala: histórico, texto, imagem e vídeo, e quem está digitando. A room-api guarda as
 //! mensagens enquanto a sala existe e espalha cada nova pela sala; quem monta o painel entrega
 //! aqui os pacotes de dados que o LiveKit recebe.
-// Até a janela montar o painel, nada daqui é chamado de fora dos testes.
-#![allow(dead_code)]
 
 mod model;
 mod net;
