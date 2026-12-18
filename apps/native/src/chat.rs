@@ -1059,16 +1059,19 @@ mod tests {
         assert_eq!(fit(64., 48.), (64., 48.));
     }
 
-    /// Um PNG cujo cabeçalho diz `width` por `height`; o resto do arquivo nem precisa existir.
+    /// Um PNG cujo cabeçalho diz `width` por `height`, sem os pixels: o decodificador lê até o
+    /// começo dos dados, e isso basta para saber o tamanho.
     fn png_header(width: u32, height: u32) -> Vec<u8> {
         let mut ihdr = b"IHDR".to_vec();
         ihdr.extend(width.to_be_bytes());
         ihdr.extend(height.to_be_bytes());
         ihdr.extend([8, 6, 0, 0, 0]);
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        png.extend(13u32.to_be_bytes());
-        png.extend(&ihdr);
-        png.extend(crc32(&ihdr).to_be_bytes());
+        for chunk in [ihdr, b"IDAT".to_vec()] {
+            png.extend((chunk.len() as u32 - 4).to_be_bytes());
+            png.extend(&chunk);
+            png.extend(crc32(&chunk).to_be_bytes());
+        }
         png
     }
 
