@@ -180,6 +180,7 @@ mod tests {
             mic: true,
             camera: false,
             screen,
+            deafened: false,
             preview: None,
         }
     }

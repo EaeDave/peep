@@ -74,6 +74,8 @@ pub struct Join {
 
 /// O atributo LiveKit em que cada um diz de quem é a tela que está assistindo.
 const WATCHING: &str = "assistindo";
+/// O atributo em que cada um diz que desligou o som ("1"): todos veem o fone cortado.
+const DEAFENED: &str = "ensurdecido";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MicSource {
@@ -132,6 +134,8 @@ pub struct Member {
     pub screen_size: Option<(u32, u32)>,
     /// De quem é a tela que esta pessoa está assistindo no palco.
     pub watching: Option<String>,
+    /// Desligou o som: não ouve a sala.
+    pub deafened: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -535,8 +539,9 @@ struct Engine {
     mirror: Shown,
     /// Para onde vai a miniatura da tela (da `Join`).
     still: Option<Still>,
-    /// De quem é a tela no palco, para o atributo `assistindo`.
-    watched: watch::Sender<String>,
+    /// O que digo à sala nos atributos: de quem é a tela no palco (`assistindo`) e se desliguei
+    /// o som (`ensurdecido`).
+    told: watch::Sender<(String, bool)>,
     mic: MicSource,
     output: Option<String>,
     play: Play,
@@ -581,7 +586,7 @@ impl Engine {
             preview: Preview::default(),
             mirror: Shown::default(),
             still: None,
-            watched: watch::channel(String::new()).0,
+            told: watch::channel((String::new(), options.deafened)).0,
             mic: options.mic,
             output: options.output,
             camera: options.camera,
@@ -679,6 +684,11 @@ impl Engine {
             Command::Muted(muted) => self.state.send_modify(|snapshot| snapshot.muted = muted),
             Command::Deafened(deafened) => {
                 self.audio.mixer.lock().unwrap().set_deafened(deafened);
+                self.told.send_if_modified(|told| {
+                    let changed = told.1 != deafened;
+                    told.1 = deafened;
+                    changed
+                });
                 self.state
                     .send_modify(|snapshot| snapshot.deafened = deafened);
             }
@@ -875,19 +885,26 @@ impl Engine {
         let mut voices = HashMap::new();
         // Os envios de dados em andamento: soltos aqui, os que faltam são cancelados.
         let mut sending = JoinSet::new();
-        // Diz à sala de quem é a tela que assisto, um pedido por vez e sempre o mais novo.
-        let mut watched = self.watched.subscribe();
-        if !watched.borrow().is_empty() {
-            watched.mark_changed();
+        // Diz à sala de quem é a tela que assisto e se desliguei o som, um pedido por vez e
+        // sempre o mais novo.
+        let mut told = self.told.subscribe();
+        if *told.borrow() != (String::new(), false) {
+            told.mark_changed();
         }
         let mut background = JoinSet::new();
         let me = room.local_participant();
         background.spawn(async move {
-            while watched.changed().await.is_ok() {
-                let identity = watched.borrow_and_update().clone();
-                let attributes = HashMap::from([(WATCHING.to_owned(), identity)]);
+            while told.changed().await.is_ok() {
+                let (identity, deafened) = told.borrow_and_update().clone();
+                let attributes = HashMap::from([
+                    (WATCHING.to_owned(), identity),
+                    (
+                        DEAFENED.to_owned(),
+                        if deafened { "1" } else { "" }.to_owned(),
+                    ),
+                ]);
                 if let Err(error) = me.set_attributes(attributes).await {
-                    log::warn!("atributo {WATCHING}: {error}");
+                    log::warn!("atributos da sala: {error}");
                 }
             }
         });
@@ -1054,9 +1071,9 @@ impl Engine {
             .keys()
             .find(|(identity, feed)| *feed == Feed::Screen && *identity != me)
             .map_or_else(String::new, |(identity, _)| identity.clone());
-        self.watched.send_if_modified(|current| {
-            let changed = *current != watched;
-            *current = watched;
+        self.told.send_if_modified(|told| {
+            let changed = told.0 != watched;
+            told.0 = watched;
             changed
         });
         for participant in room.remote_participants().into_values() {
@@ -1163,6 +1180,7 @@ fn member(participant: &Participant, me: bool, voice: (f32, bool), volumes: (f32
         .find(|publication| publication.source() == TrackSource::Screenshare);
     let identity = participant.identity().to_string();
     let name = participant.name();
+    let mut attributes = participant.attributes();
     Member {
         name: if name.is_empty() {
             identity.clone()
@@ -1178,10 +1196,10 @@ fn member(participant: &Participant, me: bool, voice: (f32, bool), volumes: (f32
             .map(|screen| screen.dimension())
             .filter(|TrackDimension(width, _)| *width > 0)
             .map(|TrackDimension(width, height)| (width, height)),
-        watching: participant
-            .attributes()
+        watching: attributes
             .remove(WATCHING)
             .filter(|identity| !identity.is_empty()),
+        deafened: attributes.get(DEAFENED).is_some_and(|value| value == "1"),
         speaking: voice.1,
         // Em centésimos: diferença menor que isso não vale redesenhar.
         level: (voice.0 * 100.0).round() / 100.0,
@@ -1243,6 +1261,7 @@ mod tests {
             stream_volume: 1.0,
             screen_size: None,
             watching: None,
+            deafened: false,
         }
     }
 

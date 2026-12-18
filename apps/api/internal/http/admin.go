@@ -96,6 +96,8 @@ type roomPerson struct {
 	Mic      bool      `json:"mic"`
 	Camera   bool      `json:"camera"`
 	Screen   bool      `json:"screen"`
+	// Deafened is the app's "ensurdecido" attribute: the person turned their sound off.
+	Deafened bool `json:"deafened,omitempty"`
 	// Preview is when the latest still of the shared screen arrived; absent without one.
 	Preview string `json:"preview,omitempty"`
 }
@@ -146,7 +148,7 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 		stills := s.previews.keep(rm.Name, streaming, time.Now())
 		people := out[i].People
 		for _, p := range ps.Participants {
-			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC()}
+			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC(), Deafened: p.Attributes["ensurdecido"] == "1"}
 			for _, t := range p.Tracks {
 				on := !t.Muted
 				switch t.Source {

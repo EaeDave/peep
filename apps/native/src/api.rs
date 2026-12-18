@@ -15,6 +15,9 @@ pub struct Person {
     pub mic: bool,
     pub camera: bool,
     pub screen: bool,
+    /// Desligou o som (o atributo `ensurdecido` da sala).
+    #[serde(default)]
+    pub deafened: bool,
     /// Quando chegou a última miniatura da tela dela; `None` sem miniatura.
     #[serde(default)]
     pub preview: Option<String>,
