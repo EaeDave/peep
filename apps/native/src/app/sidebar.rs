@@ -37,8 +37,10 @@ const THUMB: Size<Pixels> = Size {
 
 /// A miniatura da tela de alguém numa sala em que não estou.
 pub(super) struct Thumb {
-    /// O `preview` da room-api da miniatura pedida.
+    /// O `preview` da room-api da miniatura que está na tela.
     stamp: String,
+    /// O que está sendo baixado; uma falha solta, e a próxima consulta pede de novo.
+    asked: Option<String>,
     image: Option<Arc<RenderImage>>,
     /// A de antes, que a placa de vídeo pode ainda estar lendo.
     previous: Option<Arc<RenderImage>>,
@@ -55,6 +57,13 @@ impl Thumb {
 
 /// O JPEG da room-api pronto para desenhar.
 fn decode(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
+    // A room-api antiga não confere o tamanho: uma imagem enorme não chega a ser aberta.
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg);
+    let (width, height) = reader.into_dimensions().ok()?;
+    if width > 640 || height > 360 {
+        return None;
+    }
     let mut pixels = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
         .ok()?
         .into_rgba8();
@@ -98,7 +107,7 @@ impl Peep {
             if self
                 .thumbs
                 .get(&key)
-                .is_some_and(|thumb| &thumb.stamp == stamp)
+                .is_some_and(|thumb| &thumb.stamp == stamp || thumb.asked.as_ref() == Some(stamp))
             {
                 continue;
             }
@@ -106,12 +115,13 @@ impl Peep {
             match self.thumbs.entry(key) {
                 Entry::Occupied(mut entry) => {
                     let thumb = entry.get_mut();
-                    thumb.stamp = stamp.clone();
+                    thumb.asked = Some(stamp.clone());
                     thumb._load = load;
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(Thumb {
-                        stamp: stamp.clone(),
+                        stamp: String::new(),
+                        asked: Some(stamp.clone()),
                         image: None,
                         previous: None,
                         _load: load,
@@ -129,17 +139,25 @@ impl Peep {
             key.1.clone(),
         );
         cx.spawn(async move |this, cx| {
-            let Ok(jpeg) = asked.await else {
-                return;
-            };
-            let decoded = cx.background_executor().spawn(async move { decode(&jpeg) });
-            let Some(image) = decoded.await else {
-                return;
+            let image = match asked.await {
+                Ok(jpeg) => {
+                    cx.background_executor()
+                        .spawn(async move { decode(&jpeg) })
+                        .await
+                }
+                Err(_) => None,
             };
             this.update(cx, |this, cx| {
                 let Some(thumb) = this.thumbs.get_mut(&key) else {
                     return;
                 };
+                let Some(stamp) = thumb.asked.take() else {
+                    return;
+                };
+                let Some(image) = image else {
+                    return;
+                };
+                thumb.stamp = stamp;
                 let old = thumb.previous.take();
                 thumb.previous = thumb.image.replace(image);
                 if let Some(old) = old {
@@ -772,5 +790,28 @@ impl Peep {
             .child(mic)
             .child(sound)
             .child(gear)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode;
+
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::GrayImage::new(width, height)
+            .write_to(
+                &mut std::io::Cursor::new(&mut out),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_thumbnail_claiming_a_huge_picture_is_never_opened() {
+        assert!(decode(&jpeg(320, 180)).is_some());
+        assert!(decode(&jpeg(641, 10)).is_none());
+        assert!(decode(b"nada").is_none());
     }
 }

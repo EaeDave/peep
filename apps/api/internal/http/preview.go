@@ -1,7 +1,9 @@
 package http
 
 import (
+	"bytes"
 	"context"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +16,8 @@ import (
 const (
 	// PreviewMax is the largest still accepted; the app sends 320x180 JPEGs of a few KB.
 	PreviewMax = 64 << 10
+	// PreviewWidth and PreviewHeight bound the picture a still may claim (twice what the app sends).
+	PreviewWidth, PreviewHeight = 640, 360
 	// PreviewTTL drops a still its sender stopped refreshing (it sends one a minute).
 	PreviewTTL = 3 * time.Minute
 )
@@ -107,6 +111,11 @@ func (s *Server) previewPost(w http.ResponseWriter, r *http.Request) {
 	}
 	if http.DetectContentType(b) != "image/jpeg" {
 		writeErr(w, http.StatusUnsupportedMediaType, "preview must be a JPEG")
+		return
+	}
+	// Small bytes can still claim a huge picture, and every client outside the room decodes it.
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(b)); err != nil || cfg.Width > PreviewWidth || cfg.Height > PreviewHeight {
+		writeErr(w, http.StatusUnsupportedMediaType, "preview must be a JPEG up to 640x360")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
