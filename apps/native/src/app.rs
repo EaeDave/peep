@@ -51,6 +51,16 @@ fn live(server: &Server) -> impl Iterator<Item = (&Room, &Person)> {
     })
 }
 
+/// Uma consulta que falha sozinha (rede piscando) não apaga a lista que está na tela: só a segunda
+/// seguida vira aviso.
+fn is_blip(
+    shown: &Option<Result<Server, api::Error>>,
+    answer: &Result<Server, api::Error>,
+    missed: bool,
+) -> bool {
+    !missed && matches!(shown, Some(Ok(_))) && matches!(answer, Err(api::Error::Offline))
+}
+
 fn people_count(count: usize) -> String {
     if count == 1 {
         "1 pessoa".into()
@@ -67,6 +77,8 @@ pub struct Peep {
     /// O nome que o dono deu ao servidor; sem ele, o endereço. Fica o último conhecido quando o
     /// servidor para de responder.
     server_name: SharedString,
+    /// A última consulta falhou e a lista ficou na tela mesmo assim.
+    missed: bool,
     collapsed: bool,
     connect: Option<Entity<Connect>>,
     focus: FocusHandle,
@@ -81,6 +93,7 @@ impl Peep {
             path,
             server: None,
             server_name: SharedString::default(),
+            missed: false,
             collapsed: false,
             connect: None,
             focus: cx.focus_handle(),
@@ -106,17 +119,19 @@ impl Peep {
         self.server_name = self.config.host().to_string().into();
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                let answer = Some(api::rooms(base.clone(), secret.clone()).await);
+                let answer = api::rooms(base.clone(), secret.clone()).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.server != answer {
-                        if let Some(Ok(Server { name, .. })) = &answer
-                            && !name.is_empty()
-                        {
-                            this.server_name = name.clone().into();
-                        }
-                        this.server = answer;
-                        cx.notify();
+                    this.missed = is_blip(&this.server, &answer, this.missed);
+                    if this.missed || this.server.as_ref() == Some(&answer) {
+                        return;
                     }
+                    if let Ok(Server { name, .. }) = &answer
+                        && !name.is_empty()
+                    {
+                        this.server_name = name.clone().into();
+                    }
+                    this.server = Some(answer);
+                    cx.notify();
                 });
                 if alive.is_err() {
                     break;
@@ -499,6 +514,17 @@ mod tests {
         assert!(is_rail(true, px(1280.)));
         assert!(is_rail(false, px(899.)));
         assert!(!is_rail(false, px(900.)));
+    }
+
+    #[test]
+    fn one_failed_poll_keeps_the_list_and_the_second_shows_the_error() {
+        let list = Some(Ok(Server::default()));
+        let offline = Err(api::Error::Offline);
+        assert!(is_blip(&list, &offline, false));
+        assert!(!is_blip(&list, &offline, true));
+        assert!(!is_blip(&list, &Err(api::Error::Key), false));
+        assert!(!is_blip(&None, &offline, false));
+        assert!(!is_blip(&list, &Ok(Server::default()), false));
     }
 
     #[test]

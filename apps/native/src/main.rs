@@ -1,4 +1,6 @@
 //! Peep: app nativo de Windows e Linux.
+// Sem isto o Windows abre um terminal junto com a janela.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod api;
 mod app;
