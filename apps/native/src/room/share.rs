@@ -13,6 +13,7 @@ use livekit::webrtc::prelude::{I420Buffer, VideoBuffer as _, VideoFrame, VideoRo
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use serde::{Deserialize, Serialize};
 
+use super::mirror::Mirror;
 use super::picker::{HEIGHTS, RATES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +135,8 @@ struct Shared {
     active: AtomicBool,
     /// Avisa o primeiro quadro de uma captura de reserva.
     ready: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Faz a prévia e a miniatura dos quadros que vão para o vídeo.
+    mirror: Arc<Mirror>,
 }
 
 impl Shared {
@@ -159,13 +162,14 @@ pub(crate) struct Capture {
 impl Capture {
     /// `ended` é chamado (na thread da captura) quando a fonte acaba sem ninguém pedir. Com
     /// `ready`, a captura é de reserva: não entrega nada até `activate`, e chama `ready` no
-    /// primeiro quadro.
+    /// primeiro quadro. Cada quadro entregue passa depois por `mirror`.
     pub fn start(
         source: Source,
         quality: Quality,
         video: NativeVideoSource,
         ended: impl FnOnce(String) + Send + 'static,
         ready: Option<Box<dyn FnOnce() + Send>>,
+        mirror: Arc<Mirror>,
     ) -> Self {
         let shared = Arc::new(Shared {
             quality: Mutex::new(quality.sane()),
@@ -174,6 +178,7 @@ impl Capture {
             ended: AtomicBool::new(false),
             active: AtomicBool::new(ready.is_none()),
             ready: Mutex::new(ready),
+            mirror,
         });
         let inner = shared.clone();
         let thread = std::thread::Builder::new()
@@ -270,12 +275,14 @@ fn pattern(video: NativeVideoSource, shared: &Shared) {
             pace.wait(quality.fps);
             continue;
         }
-        video.capture_frame(&VideoFrame {
+        let frame = VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             timestamp_us: start.elapsed().as_micros() as i64,
             frame_metadata: None,
             buffer,
-        });
+        };
+        video.capture_frame(&frame);
+        shared.mirror.offer(frame.buffer);
         pace.wait(quality.fps);
     }
 }
@@ -336,6 +343,7 @@ fn capture(
             buffer,
         };
         video.capture_frame(&frame);
+        inner.mirror.offer(frame.buffer);
     });
     let mut pace = Pace::new();
     while !shared.stop.load(Relaxed) {

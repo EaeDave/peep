@@ -1,9 +1,14 @@
 //! A lateral: servidor, salas com quem está em cada uma, a sala aberta e o painel da pessoa.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::transition;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::skeleton::Skeleton;
@@ -13,18 +18,197 @@ use gpui_kit::component::{
     WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    Anchor, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Pixels, RenderImage, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Task, Window, div, img, prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{Active, BAR, Face, Peep, RAIL, SIDEBAR, Section, avatar, live_badge, tint};
-use crate::api::{self, Room};
-use crate::room::Link;
+use super::{Active, BAR, Face, Peep, RAIL, SIDEBAR, Section, avatar, faces, live_badge, tint};
+use crate::api::{self, Room, Server};
+use crate::room::{Feed, Link};
 use crate::theme;
 use crate::update::{self, UpdateState};
 
+/// A miniatura embaixo de quem está ao vivo numa sala em que não estou.
+const THUMB: Size<Pixels> = Size {
+    width: px(176.),
+    height: px(99.),
+};
+
+/// A miniatura da tela de alguém numa sala em que não estou.
+pub(super) struct Thumb {
+    /// O `preview` da room-api da miniatura que está na tela.
+    stamp: String,
+    /// O que está sendo baixado; uma falha solta, e a próxima consulta pede de novo.
+    asked: Option<String>,
+    image: Option<Arc<RenderImage>>,
+    /// A de antes, que a placa de vídeo pode ainda estar lendo.
+    previous: Option<Arc<RenderImage>>,
+    _load: Task<()>,
+}
+
+impl Thumb {
+    fn release(self, window: &mut Window) {
+        for image in [self.image, self.previous].into_iter().flatten() {
+            window.drop_image(image).ok();
+        }
+    }
+}
+
+/// O JPEG da room-api pronto para desenhar.
+fn decode(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
+    // A room-api antiga não confere o tamanho: uma imagem enorme não chega a ser aberta.
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg);
+    let (width, height) = reader.into_dimensions().ok()?;
+    if width > 640 || height > 360 {
+        return None;
+    }
+    let mut pixels = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+        .ok()?
+        .into_rgba8();
+    // O GPUI desenha BGRA.
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+}
+
 impl Peep {
+    /// Pede as miniaturas novas das telas ao vivo nas salas em que não estou, e solta as de quem
+    /// parou, saiu, ou está na minha sala.
+    pub(super) fn sync_thumbs(&mut self, server: &Server, cx: &mut Context<Self>) {
+        let open = self.room.as_ref().map(|room| room.code.as_str());
+        let wanted: HashMap<(String, String), &String> = server
+            .rooms
+            .iter()
+            .filter(|room| Some(room.code.as_str()) != open)
+            .flat_map(|room| {
+                room.people.iter().filter_map(|person| {
+                    let stamp = person.preview.as_ref().filter(|_| person.screen)?;
+                    Some(((room.code.clone(), person.identity.clone()), stamp))
+                })
+            })
+            .collect();
+        let gone: Vec<Thumb> = self
+            .thumbs
+            .extract_if(|key, _| !wanted.contains_key(key))
+            .map(|(_, thumb)| thumb)
+            .collect();
+        if !gone.is_empty() {
+            let id = cx.entity_id();
+            cx.with_window(id, |window, _| {
+                for thumb in gone {
+                    thumb.release(window);
+                }
+            });
+        }
+        for (key, stamp) in wanted {
+            if self
+                .thumbs
+                .get(&key)
+                .is_some_and(|thumb| &thumb.stamp == stamp || thumb.asked.as_ref() == Some(stamp))
+            {
+                continue;
+            }
+            let load = self.load_thumb(key.clone(), cx);
+            match self.thumbs.entry(key) {
+                Entry::Occupied(mut entry) => {
+                    let thumb = entry.get_mut();
+                    thumb.asked = Some(stamp.clone());
+                    thumb._load = load;
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(Thumb {
+                        stamp: String::new(),
+                        asked: Some(stamp.clone()),
+                        image: None,
+                        previous: None,
+                        _load: load,
+                    });
+                }
+            }
+        }
+    }
+
+    fn load_thumb(&self, key: (String, String), cx: &mut Context<Self>) -> Task<()> {
+        let asked = api::still(
+            self.config.api_url.clone(),
+            self.config.invite_secret.clone(),
+            key.0.clone(),
+            key.1.clone(),
+        );
+        cx.spawn(async move |this, cx| {
+            let image = match asked.await {
+                Ok(jpeg) => {
+                    cx.background_executor()
+                        .spawn(async move { decode(&jpeg) })
+                        .await
+                }
+                Err(_) => None,
+            };
+            this.update(cx, |this, cx| {
+                let Some(thumb) = this.thumbs.get_mut(&key) else {
+                    return;
+                };
+                let Some(stamp) = thumb.asked.take() else {
+                    return;
+                };
+                let Some(image) = image else {
+                    return;
+                };
+                thumb.stamp = stamp;
+                let old = thumb.previous.take();
+                thumb.previous = thumb.image.replace(image);
+                if let Some(old) = old {
+                    let id = cx.entity_id();
+                    cx.with_window(id, |window, _| window.drop_image(old).ok());
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+
+    /// A miniatura da tela de `face` na sala `code`, quando já chegou: maior ao passar o mouse,
+    /// e clicar entra na sala assistindo.
+    fn thumb(&self, code: &str, face: &Face, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let key = (code.to_owned(), face.identity.to_string());
+        let image = self.thumbs.get(&key)?.image.clone()?;
+        let radius = cx.theme().radius;
+        let id = format!("miniatura-{code}-{}", face.identity);
+        let trigger = div()
+            .id(SharedString::from(format!("{id}-abrir")))
+            .ml(px(26.))
+            .mb_1()
+            .w(THUMB.width)
+            .h(THUMB.height)
+            .cursor_pointer()
+            .child(
+                img(image.clone())
+                    .size_full()
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Cover),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.enter(key.0.clone(), cx);
+                this.watch(Some((key.1.clone(), Feed::Screen)), cx);
+            }));
+        Some(
+            HoverCard::new(SharedString::from(id))
+                .anchor(Anchor::TopLeft)
+                .trigger(trigger)
+                .child(
+                    img(image)
+                        .w(px(320.))
+                        .h(px(180.))
+                        .rounded(radius)
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn sidebar(
         &self,
         rail: bool,
@@ -199,7 +383,7 @@ impl Peep {
         let muted = cx.theme().muted_foreground;
         let open = self.room.as_ref().filter(|open| open.code == room.code);
         let faces: Vec<Face> = match open.and_then(|open| open.snapshot.as_ref()) {
-            Some(snapshot) => snapshot.members.iter().map(Face::from).collect(),
+            Some(snapshot) => faces(&snapshot.members),
             None => room.people.iter().map(Face::from).collect(),
         };
         let code = room.code.clone();
@@ -240,10 +424,13 @@ impl Peep {
                 label.text_color(muted)
             })
             .child(SharedString::from(room.label()));
-        let people: Vec<_> = faces
-            .iter()
-            .map(|face| self.person(face, open, window, cx))
-            .collect();
+        let mut people = Vec::new();
+        for face in &faces {
+            people.push(self.person(face, open, window, cx));
+            if open.is_none() && face.screen {
+                people.extend(self.thumb(&room.code, face, cx));
+            }
+        }
         v_flex()
             .child(
                 enter.w_full().h(px(34.)).px_2().child(
@@ -300,6 +487,7 @@ impl Peep {
                 row.child(live_badge(
                     SharedString::from(format!("ao-vivo-{}", face.identity)),
                     background,
+                    &face.viewers,
                 ))
             })
             .when(!face.mic, |row| {
@@ -602,5 +790,28 @@ impl Peep {
             .child(mic)
             .child(sound)
             .child(gear)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode;
+
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::GrayImage::new(width, height)
+            .write_to(
+                &mut std::io::Cursor::new(&mut out),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_thumbnail_claiming_a_huge_picture_is_never_opened() {
+        assert!(decode(&jpeg(320, 180)).is_some());
+        assert!(decode(&jpeg(641, 10)).is_none());
+        assert!(decode(b"nada").is_none());
     }
 }

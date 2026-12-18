@@ -41,18 +41,19 @@ type LiveKit interface {
 }
 
 type Server struct {
-	cfg     Config
-	store   *rooms.Store
-	lk      LiveKit
-	rl      *limiter
-	loginRL *limiter
-	discord discordEvents
-	chat    *chat.Store
-	chatRL  *limiter
+	cfg      Config
+	store    *rooms.Store
+	lk       LiveKit
+	rl       *limiter
+	loginRL  *limiter
+	discord  discordEvents
+	chat     *chat.Store
+	chatRL   *limiter
+	previews *previews
 }
 
 func New(cfg Config, store *rooms.Store, lk LiveKit, chats *chat.Store) *Server {
-	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute)}
+	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), previews: &previews{m: map[stillKey]still{}}}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -67,6 +68,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /rooms/{code}/messages", s.auth(s.chatHistory))
 	mux.Handle("POST /rooms/{code}/messages", s.auth(s.chatPost))
 	mux.Handle("POST /rooms/{code}/files", s.auth(s.chatUpload))
+	mux.Handle("POST /rooms/{code}/preview", s.auth(s.previewPost))
+	mux.Handle("GET /rooms/{code}/preview/{identity}", s.auth(s.previewGet))
 	// No auth: <img>/<video> can't send headers; the 128-bit id is the capability.
 	mux.HandleFunc("GET /files/{id}", s.chatFile)
 	if s.adminEnabled() {
@@ -242,6 +245,7 @@ func (s *Server) sweep(ctx context.Context) {
 	for _, rm := range res.Rooms {
 		live[rm.Name] = true
 	}
+	s.previews.drop(live, time.Now())
 	for _, code := range s.store.Sweep(time.Now(), live) {
 		slog.Info("sweep", "code", code)
 		s.chat.Delete(code)
@@ -305,6 +309,8 @@ func (s *Server) rateLimit(h http.Handler) http.Handler {
 			l = s.chatRL // clients poll the list every 5 s; that must not eat the join/create budget
 		case strings.HasSuffix(p, "/messages") || strings.HasSuffix(p, "/files"):
 			l = s.chatRL // chatting needs more than the join/create budget
+		case strings.Contains(p, "/preview"):
+			l = s.chatRL // a still a minute per streamer, fetched by everyone outside the room
 		default:
 			l = s.rl
 		}

@@ -1,5 +1,7 @@
 //! O que eu transmito: a tela (com o som dela) e a câmera.
 
+use std::sync::Arc;
+
 use livekit::options::{
     AudioEncoding, TrackPublishOptions, VideoCodec, VideoEncoderBackend, VideoEncoding,
 };
@@ -14,6 +16,7 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use tokio::sync::mpsc;
 
 use super::camera::Camera;
+use super::mirror::{Mirror, Still};
 use super::share::{Capture, Quality, Source};
 use super::sound::{self, ScreenSound};
 use super::{Engine, Share, Sharing};
@@ -58,6 +61,8 @@ struct Screen {
     pending: Option<(u64, Capture)>,
     track: LocalVideoTrack,
     sound: Option<Sound>,
+    /// A prévia e a miniatura, as mesmas entre trocas de janela.
+    mirror: Arc<Mirror>,
 }
 
 struct Sound {
@@ -117,12 +122,14 @@ impl Engine {
             // Sem o modo screencast do WebRTC, que cai para 5 fps quando acha a tela parada.
             let video = NativeVideoSource::new(resolution, false);
             let id = self.published.next();
+            let mirror = Arc::new(Mirror::new(self.mirror.clone()));
             let capture = Capture::start(
                 share.source,
                 quality,
                 video.clone(),
                 stopper(stopped, Media::Screen(id)),
                 None,
+                mirror.clone(),
             );
             let track =
                 LocalVideoTrack::create_video_track("tela", RtcVideoSource::Native(video.clone()));
@@ -137,6 +144,12 @@ impl Engine {
                 self.media_error("Não deu para transmitir a tela nesta sala.");
                 return;
             }
+            if let Some(still) = self.still.clone() {
+                mirror.send_stills(Still {
+                    url: format!("{}?identity={}", still.url, local.identity()),
+                    ..still
+                });
+            }
             let sound = match share.sound {
                 true => self.start_sound(&local, share.source, stopped).await,
                 false => None,
@@ -149,6 +162,7 @@ impl Engine {
                 pending: None,
                 track,
                 sound,
+                mirror,
             });
             return;
         };
@@ -164,6 +178,7 @@ impl Engine {
                 screen.video.clone(),
                 stopper(stopped, Media::Screen(screen.id)),
                 None,
+                screen.mirror.clone(),
             );
             // No Windows o som é o do programa da janela: muda junto, e tenta de novo mesmo que
             // tenha falhado com o programa anterior.
@@ -236,6 +251,7 @@ impl Engine {
             screen.video.clone(),
             stopper(stopped, Media::Screen(id)),
             Some(Box::new(move || ready(String::new()))),
+            screen.mirror.clone(),
         );
         screen.pending = Some((id, capture));
     }

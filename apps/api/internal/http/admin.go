@@ -96,6 +96,8 @@ type roomPerson struct {
 	Mic      bool      `json:"mic"`
 	Camera   bool      `json:"camera"`
 	Screen   bool      `json:"screen"`
+	// Preview is when the latest still of the shared screen arrived; absent without one.
+	Preview string `json:"preview,omitempty"`
 }
 
 type roomInfo struct {
@@ -137,6 +139,11 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 			slog.Warn("rooms: livekit list participants", "room", rm.Name, "err", err)
 			continue
 		}
+		streaming := map[string]bool{}
+		for _, p := range ps.Participants {
+			streaming[p.Identity] = streams(p)
+		}
+		stills := s.previews.keep(rm.Name, streaming, time.Now())
 		people := out[i].People
 		for _, p := range ps.Participants {
 			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC()}
@@ -151,11 +158,19 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 					rp.Screen = true
 				}
 			}
+			if at, ok := stills[p.Identity]; ok {
+				rp.Preview = at.UTC().Format(time.RFC3339Nano)
+			}
 			people = append(people, rp)
 		}
 		sort.Slice(people, func(a, b int) bool { return people[a].JoinedAt.Before(people[b].JoinedAt) })
 		out[i].People = people
 	}
+	live := make(map[string]bool, len(res.Rooms))
+	for _, rm := range res.Rooms {
+		live[rm.Name] = true
+	}
+	s.previews.drop(live, time.Now())
 	temp := out[len(fixed):]
 	sort.Slice(temp, func(a, b int) bool { return temp[a].CreatedAt.Before(temp[b].CreatedAt) })
 	return out, nil

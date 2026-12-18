@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use livekit::prelude::{RemoteVideoTrack, TrackSource};
@@ -40,7 +41,8 @@ pub struct Picture {
 /// tempo é trocado pelo seguinte: nada se acumula.
 #[derive(Default)]
 pub(crate) struct Slot {
-    latest: Mutex<Option<Picture>>,
+    /// O quadro, e desde quando há um esperando a janela pegar.
+    latest: Mutex<Option<(Picture, Instant)>>,
     ready: Notify,
     /// Quadros convertidos desde o começo, para a medição.
     pub decoded: AtomicU64,
@@ -48,18 +50,46 @@ pub(crate) struct Slot {
 
 impl Slot {
     pub fn put(&self, picture: Picture) {
-        *self.latest.lock().unwrap() = Some(picture);
+        {
+            let mut latest = self.latest.lock().unwrap();
+            let since = latest.take().map_or_else(Instant::now, |(_, since)| since);
+            *latest = Some((picture, since));
+        }
         self.decoded.fetch_add(1, Relaxed);
         self.ready.notify_one();
     }
 
     pub async fn take(&self) -> Picture {
         loop {
-            if let Some(picture) = self.latest.lock().unwrap().take() {
+            if let Some(picture) = self.latest() {
                 return picture;
             }
             self.ready.notified().await;
         }
+    }
+
+    /// O quadro que está esperando, se houver.
+    pub fn latest(&self) -> Option<Picture> {
+        self.latest
+            .lock()
+            .unwrap()
+            .take()
+            .map(|(picture, _)| picture)
+    }
+
+    /// Volta quando chega um quadro (ou já chegou um depois da última espera).
+    #[allow(dead_code)] // só a janela usa
+    pub async fn arrived(&self) {
+        self.ready.notified().await;
+    }
+
+    /// Há um quadro esperando faz `after` sem ninguém pegar.
+    pub fn stale(&self, after: Duration) -> bool {
+        self.latest
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed() >= after)
     }
 }
 

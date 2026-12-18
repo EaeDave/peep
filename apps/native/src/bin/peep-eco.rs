@@ -41,7 +41,7 @@ use livekit::webrtc::prelude::{
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use room::{
     CameraPreview, Feed, Join, Link, Lost, Member, MicSource, Options, Quality, Render, Session,
-    Share, Snapshot, Source, Watch,
+    Share, Snapshot, Source, Still, Watch,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -62,12 +62,21 @@ impl Checks {
     }
 }
 
-async fn post(path: &str, body: Value) -> Result<Value> {
+/// O endereço da room-api e a chave.
+fn server() -> (String, String) {
     let env = |key, default: &str| std::env::var(key).unwrap_or_else(|_| default.to_owned());
     let base = env("PEEP_API", "http://127.0.0.1:8097");
+    (
+        base.trim_end_matches('/').to_owned(),
+        env("PEEP_SECRET", "teste-local"),
+    )
+}
+
+async fn post(path: &str, body: Value) -> Result<Value> {
+    let (base, secret) = server();
     let response = api::HTTP
-        .post(format!("{}{path}", base.trim_end_matches('/')))
-        .bearer_auth(env("PEEP_SECRET", "teste-local"))
+        .post(format!("{base}{path}"))
+        .bearer_auth(secret)
         .json(&body)
         .send()
         .await
@@ -87,9 +96,14 @@ async fn join(code: &str, name: &str) -> Result<Join> {
         let value = join[key].as_str().context("entrada incompleta")?;
         Ok::<_, anyhow::Error>(value.to_owned())
     };
+    let (base, secret) = server();
     Ok(Join {
         url: text("url")?,
         token: text("token")?,
+        still: Some(Still {
+            url: format!("{base}/rooms/{code}/preview"),
+            secret,
+        }),
     })
 }
 
@@ -367,16 +381,192 @@ async fn rate(watch: &Watch) -> f64 {
     (watch.decoded() - start.0) as f64 / start.1.elapsed().as_secs_f64()
 }
 
+/// Quantos quadros por segundo `watch` entrega a quem pega cada um, ao longo de `seconds`.
+async fn pull(watch: &Watch, seconds: f32) -> f64 {
+    let (start, mut count) = (std::time::Instant::now(), 0u32);
+    let window = Duration::from_secs_f32(seconds);
+    tokio::time::timeout(window, async {
+        loop {
+            watch.next().await;
+            count += 1;
+        }
+    })
+    .await
+    .ok();
+    count as f64 / start.elapsed().as_secs_f64()
+}
+
+/// O `preview` que a room-api mostra para `identity` na sala `code`.
+async fn listed_still(code: &str, identity: &str) -> Option<String> {
+    let (base, secret) = server();
+    let listed = api::rooms(base, secret).await.ok()?;
+    let room = listed.rooms.into_iter().find(|room| room.code == code)?;
+    let person = room.people.into_iter().find(|p| p.identity == identity)?;
+    person.preview
+}
+
+/// Quantos estão assistindo a tela de `identity`, como `snapshot` mostra.
+fn viewers(snapshot: &Snapshot, identity: &str) -> usize {
+    snapshot
+        .members
+        .iter()
+        .filter(|member| member.watching.as_deref() == Some(identity))
+        .count()
+}
+
+/// A Ana vê a própria tela pelo bloco Tua tela: a prévia sai da captura, no tamanho e no ritmo
+/// pedidos, para quando ninguém pega, e não baixa os fps da transmissão. Também manda a
+/// miniatura para a room-api, e a sala sabe quem está assistindo.
+async fn preview(
+    checks: &mut Checks,
+    code: &str,
+    ana: &Session,
+    ana_state: &mut watch::Receiver<Snapshot>,
+    screen: &Watch,
+) -> Result<()> {
+    let ana_id = ana_state.borrow().members[0].identity.clone();
+    let mirror = ana.watch(&ana_id, Feed::Screen);
+    mirror.set_size(640, 360);
+    let size = frame(&mirror, |_, _| true).await;
+    let (stream, shown) = tokio::join!(rate(screen), pull(&mirror, 2.));
+    checks.check(
+        "a prévia da própria tela chega no tamanho do bloco a 15 fps",
+        size == Some((640, 360)) && (12.0..=16.5).contains(&shown),
+        format!("{size:?}, {shown:.1} fps"),
+    );
+    checks.check(
+        "com a prévia aberta a transmissão segue a 30 fps",
+        (24.0..=33.0).contains(&stream),
+        format!("{stream:.1} fps"),
+    );
+    mirror.set_rate(30);
+    mirror.set_size(1920, 1080);
+    let size = frame(&mirror, |width, _| width == 1280).await;
+    let shown = pull(&mirror, 2.).await;
+    checks.check(
+        "no palco a prévia vai a 30 fps e não passa de 720p",
+        size == Some((1280, 720)) && (24.0..=33.0).contains(&shown),
+        format!("{size:?}, {shown:.1} fps"),
+    );
+    // Ninguém pega: depois de 250 ms a captura para de fazer prévia.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let before = mirror.decoded();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let idle = mirror.decoded() - before;
+    let back = frame(&mirror, |_, _| true).await.is_some()
+        && tokio::time::timeout(LIMIT, mirror.next()).await.is_ok();
+    checks.check(
+        "quadro não pego em 250 ms para a prévia, e pegar volta",
+        idle == 0 && back,
+        format!("{idle} quadros feitos sem ninguém pegar"),
+    );
+    mirror.set_size(0, 0);
+    // O quadro que já estava a caminho ainda chega.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    mirror.latest();
+    let paused = pull(&mirror, 1.).await;
+    checks.check(
+        "a prévia pausada não faz quadros",
+        paused == 0.0,
+        format!("{paused:.1} fps"),
+    );
+    drop(mirror);
+
+    // A miniatura vai para a room-api assim que a tela desenha alguma coisa.
+    let stamp = tokio::time::timeout(LIMIT, async {
+        loop {
+            if let Some(stamp) = listed_still(code, &ana_id).await {
+                return stamp;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .ok();
+    let (base, secret) = server();
+    let jpeg = api::still(base, secret, code.to_owned(), ana_id.clone())
+        .await
+        .ok();
+    let decoded = jpeg
+        .as_deref()
+        .and_then(|jpeg| image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok())
+        .map(|image| (image.width(), image.height()));
+    checks.check(
+        "a miniatura 320x180 da tela chega à room-api",
+        stamp.is_some() && decoded == Some((320, 180)),
+        format!(
+            "preview {stamp:?}, {decoded:?}, {} bytes",
+            jpeg.map_or(0, |jpeg| jpeg.len())
+        ),
+    );
+    Ok(())
+}
+
+/// O atributo `assistindo` com três pessoas: a Bia (que já assiste) e a Duda assistem a Ana, a
+/// Duda sai, a Bia para de assistir.
+async fn audience(
+    checks: &mut Checks,
+    code: &str,
+    ana_state: &mut watch::Receiver<Snapshot>,
+    screen: Watch,
+) -> Result<()> {
+    let ana_id = ana_state.borrow().members[0].identity.clone();
+    let both = until(ana_state, |s| viewers(s, &ana_id) == 1).await;
+    let options = Options {
+        muted: true,
+        deafened: false,
+        mic: MicSource::Tone(770.0),
+        output: None,
+        denoise: false,
+        camera: None,
+        volumes: HashMap::new(),
+        stream_volumes: HashMap::new(),
+    };
+    let duda = Session::start(join(code, "Duda").await?, options, tap().0);
+    let mut duda_state = duda.snapshot();
+    until(&mut duda_state, |s| s.link == Link::Connected).await;
+    let watching = duda.watch(&ana_id, Feed::Screen);
+    let two = until(ana_state, |s| viewers(s, &ana_id) == 2).await;
+    let names: Vec<String> = ana_state
+        .borrow()
+        .members
+        .iter()
+        .filter(|member| member.watching.as_deref() == Some(ana_id.as_str()))
+        .map(|member| member.name.clone())
+        .collect();
+    checks.check(
+        "a Ana vê quem assiste a tela dela",
+        both && two && names.contains(&"Bia".to_owned()) && names.contains(&"Duda".to_owned()),
+        names.join(", "),
+    );
+    drop(watching);
+    drop(duda);
+    let left = until(ana_state, |s| {
+        viewers(s, &ana_id) == 1 && named(s, "Duda").is_none()
+    })
+    .await;
+    checks.check("quem sai deixa de contar", left, "1 assistindo");
+    drop(screen);
+    let none = until(ana_state, |s| viewers(s, &ana_id) == 0).await;
+    checks.check(
+        "quem volta para a grade deixa de contar",
+        none,
+        "0 assistindo",
+    );
+    Ok(())
+}
+
 /// A Ana transmite a tela de teste pelo motor e a Bia assiste: resolução e fps seguem a escolha,
 /// a troca no meio não tira a Bia do palco, e parar some com a tela. A câmera é a de teste; a de
 /// verdade só com `PEEP_ECO_CAMERA=1`, para não acender a câmera de quem roda o teste sem querer.
 async fn share(
     checks: &mut Checks,
+    code: &str,
     ana: &Session,
     ana_state: &mut watch::Receiver<Snapshot>,
     bia: &Session,
     state: &mut watch::Receiver<Snapshot>,
-) {
+) -> Result<()> {
     let mut chosen = Share {
         source: Source::Test,
         quality: Quality {
@@ -401,7 +591,7 @@ async fn share(
         ),
     );
     let Some(ana_id) = named(&state.borrow(), "Ana").map(|ana| ana.identity.clone()) else {
-        return;
+        return Ok(());
     };
     let screen = bia.watch(&ana_id, Feed::Screen);
     let size = frame(&screen, |_, _| true).await;
@@ -411,6 +601,7 @@ async fn share(
         size == Some((1280, 720)) && (24.0..=33.0).contains(&fps),
         format!("{size:?}, {fps:.1} fps"),
     );
+    preview(checks, code, ana, ana_state, &screen).await?;
 
     chosen.quality = Quality {
         height: 1080,
@@ -424,6 +615,18 @@ async fn share(
         size == Some((1920, 1080)) && fps >= 45.0,
         format!("{size:?}, {fps:.1} fps"),
     );
+    // A mesma conta com a prévia do palco aberta: 30 fps de prévia não podem baixar os 60.
+    let ana_self = ana_state.borrow().members[0].identity.clone();
+    let mirror = ana.watch(&ana_self, Feed::Screen);
+    mirror.set_rate(30);
+    mirror.set_size(1280, 720);
+    let (with, shown) = tokio::join!(rate(&screen), pull(&mirror, 2.));
+    checks.check(
+        "1080p a 60 fps segue igual com a prévia do palco aberta",
+        with >= 45.0 && with >= fps - 5.0 && shown >= 24.0,
+        format!("{with:.1} fps (sem a prévia {fps:.1}), prévia {shown:.1} fps"),
+    );
+    drop(mirror);
 
     ana.repick();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -433,12 +636,25 @@ async fn share(
         fps >= 45.0,
         format!("{fps:.1} fps"),
     );
-    drop(screen);
+    audience(checks, code, ana_state, screen).await?;
 
     ana.stop_share();
     let gone = until(state, |s| named(s, "Ana").is_some_and(|ana| !ana.screen)).await;
     let off = ana_state.borrow().sharing.is_none();
     checks.check("parar tira a tela da sala", gone && off, "sem tela");
+    let ana_id = ana_state.borrow().members[0].identity.clone();
+    let cleared = tokio::time::timeout(LIMIT, async {
+        while listed_still(code, &ana_id).await.is_some() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .is_ok();
+    checks.check(
+        "a miniatura some da lista quando a transmissão para",
+        cleared,
+        "sem preview",
+    );
 
     // Sem `PEEP_ECO_CAMERA` a Ana usa a câmera de teste: nenhuma câmera de verdade acende.
     let real = std::env::var_os("PEEP_ECO_CAMERA").is_some();
@@ -494,6 +710,7 @@ async fn share(
         fps >= 25.0,
         format!("{fps:.1} fps"),
     );
+    Ok(())
 }
 
 /// O Edu pede a tela no instante em que a sala conecta, enquanto o microfone ainda publica: o
@@ -994,7 +1211,7 @@ async fn echo(checks: &mut Checks) -> Result<()> {
     checks.check("Bia deixa de ver a Ana falando", silent, "speaking: false");
 
     video(checks, &code, &bia, &mut state, &mut ear).await?;
-    share(checks, &ana, &mut ana_state, &bia, &mut state).await;
+    share(checks, &code, &ana, &mut ana_state, &bia, &mut state).await?;
     share_on_arrival(checks, &code, &mut state).await?;
     screen_sound(checks, &ana, &mut ana_state, &bia, &mut state, &mut ear).await;
 
@@ -1131,7 +1348,9 @@ async fn alone(checks: &mut Checks) -> Result<()> {
 }
 
 /// `peep-eco gente CÓDIGO Nome...`: põe estas pessoas na sala com um tom no lugar do microfone,
-/// falando e calando em turnos, para conferir a janela. Sai com Ctrl+C.
+/// falando e calando em turnos, para conferir a janela. Cada uma assiste a tela de quem estiver
+/// transmitindo; digitar o nome dela (uma linha) desliga ou religa o assistir, e `tela Nome`
+/// liga ou desliga a transmissão da tela de teste dela (com a miniatura). Sai com Ctrl+C.
 async fn people(code: &str, names: &[String]) -> Result<()> {
     let mut sessions = Vec::new();
     for (turn, name) in names.iter().enumerate() {
@@ -1148,13 +1367,73 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
         sessions.push(Session::start(join(code, name).await?, options, tap().0));
     }
     println!("gente na sala {code}: {}", names.join(", "));
+    let (typing, mut typed) = mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if typing.send(line.trim().to_owned()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut away = vec![false; names.len()];
+    let mut sharing = vec![false; names.len()];
+    let mut watching: Vec<Option<(String, Watch)>> = names.iter().map(|_| None).collect();
+    let mut beat = tokio::time::interval(Duration::from_millis(500));
     let mut round = 0usize;
     loop {
-        for (turn, session) in sessions.iter().enumerate() {
-            session.set_muted(!(round + turn).is_multiple_of(3));
+        tokio::select! {
+            _ = beat.tick() => {}
+            Some(line) = typed.recv() => {
+                let (screen, name) = match line.strip_prefix("tela ") {
+                    Some(name) => (true, name),
+                    None => (false, line.as_str()),
+                };
+                if let Some(turn) = names.iter().position(|n| n == name) {
+                    if !screen {
+                        away[turn] = !away[turn];
+                    } else if sharing[turn] {
+                        sharing[turn] = false;
+                        sessions[turn].stop_share();
+                    } else {
+                        sharing[turn] = true;
+                        sessions[turn].share(Share {
+                            source: Source::Test,
+                            quality: Quality { height: 720, fps: 30 },
+                            sound: false,
+                        });
+                    }
+                }
+            }
+        }
+        // Os turnos de fala trocam a cada 3 s.
+        if round.is_multiple_of(6) {
+            for (turn, session) in sessions.iter().enumerate() {
+                session.set_muted(!(round / 6 + turn).is_multiple_of(3));
+            }
         }
         round += 1;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        for (turn, session) in sessions.iter().enumerate() {
+            let streamer = session
+                .snapshot()
+                .borrow()
+                .members
+                .iter()
+                .find(|member| !member.me && member.screen)
+                .map(|member| member.identity.clone())
+                .filter(|_| !away[turn]);
+            let current = watching[turn].as_ref().map(|(identity, _)| identity);
+            if current == streamer.as_ref() {
+                continue;
+            }
+            watching[turn] = streamer.map(|identity| {
+                println!("{} assiste a tela de {identity}", names[turn]);
+                let watch = session.watch(&identity, Feed::Screen);
+                (identity, watch)
+            });
+            if watching[turn].is_none() {
+                println!("{} parou de assistir", names[turn]);
+            }
+        }
     }
 }
 

@@ -15,7 +15,7 @@ use gpui_kit::{
     StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, rgb, size,
 };
 
-use super::{Active, BAR, Face, Peep, avatar, live_badge, tint};
+use super::{Active, BAR, Face, Peep, avatar, faces, live_badge, tint};
 use crate::room::{Feed, Link};
 use crate::theme;
 
@@ -56,8 +56,24 @@ fn fit(area: Size<Pixels>, aspect: f32) -> Size<Pixels> {
 /// Um bloco da grade ou da faixa.
 enum Tile {
     Person(Face),
-    /// A tela que a pessoa transmite.
+    /// A tela que a pessoa transmite; a minha é o bloco Tua tela.
     Screen(Face),
+}
+
+/// Por cima da prévia da minha tela com a janela sem foco: o último quadro, escurecido.
+fn paused() -> Div {
+    v_flex()
+        .absolute()
+        .inset_0()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .p_2()
+        .bg(tint(theme::BLACK, 0.6))
+        .text_center()
+        .text_size(px(13.))
+        .child(div().font_semibold().child("A transmissão continua."))
+        .child("Prévia pausada para economizar.")
 }
 
 impl Peep {
@@ -134,10 +150,10 @@ impl Peep {
         let body = match room.snapshot.as_ref() {
             Some(snapshot) if snapshot.link != Link::Connecting => {
                 // shortcut: mostra só as 25 primeiras pessoas; paginar quando uma sala passar disso.
-                let faces: Vec<Face> = snapshot.members.iter().map(Face::from).collect();
+                let faces = faces(&snapshot.members);
                 let screens = faces
                     .iter()
-                    .filter(|face| face.screen && !face.me)
+                    .filter(|face| face.screen)
                     .cloned()
                     .map(Tile::Screen);
                 let tiles: Vec<Tile> = faces
@@ -263,7 +279,7 @@ impl Peep {
             .iter()
             .map(|tile| match tile {
                 Tile::Person(face) => self.person_tile(face, size, window, cx),
-                Tile::Screen(face) => self.screen_tile(face, size, false, cx),
+                Tile::Screen(face) => self.screen_tile(face, size, false, window, cx),
             })
             .collect();
         // Linhas montadas aqui, não por quebra automática: arredondamento de pixel jogava o
@@ -290,8 +306,7 @@ impl Peep {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, radius, background) =
-            (theme.muted_foreground, theme.radius_lg, theme.background);
+        let (muted, radius) = (theme.muted_foreground, theme.radius_lg);
         let ring = transition(
             (face.identity.clone(), "bloco"),
             if face.speaking { 1. } else { 0. },
@@ -335,13 +350,6 @@ impl Peep {
                         row.child(Icon::new(IconName::MicOff).small().text_color(muted))
                     }),
             )
-            // A minha tela não vira bloco (não assisto a mim mesmo): o selo fica no meu.
-            .when(face.me && face.screen, |tile| {
-                tile.child(div().absolute().top_2().left_2().child(live_badge(
-                    SharedString::from(format!("ao-vivo-{}", face.identity)),
-                    background,
-                )))
-            })
             // Por cima do vídeo, para o anel de quem fala não ficar escondido.
             .child(
                 div()
@@ -374,8 +382,12 @@ impl Peep {
         face: &Face,
         size: Size<Pixels>,
         small: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if face.me {
+            return self.my_screen_tile(face, size, small, window, cx);
+        }
         let theme = cx.theme();
         let (background, radius) = (theme.background, theme.radius_lg);
         let identity = face.identity.to_string();
@@ -402,6 +414,7 @@ impl Peep {
             .child(div().absolute().top_2().left_2().child(live_badge(
                 SharedString::from(format!("ao-vivo-{}", face.identity)),
                 background,
+                &face.viewers,
             )))
             .when(!small, |tile| {
                 tile.child(
@@ -413,6 +426,69 @@ impl Peep {
                         .child(name_label(format!("Tela de {}", face.name).into())),
                 )
             })
+            .into_any_element()
+    }
+
+    /// O bloco Tua tela: a prévia da minha própria tela, sem passar pela sala. Clicar abre no
+    /// palco.
+    fn my_screen_tile(
+        &self,
+        face: &Face,
+        tile: Size<Pixels>,
+        small: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (background, radius) = (theme.background, theme.radius_lg);
+        let pause = !window.is_window_active();
+        let video = self.video(&face.identity, Feed::Screen);
+        if let Some(video) = video {
+            video.set_rate(15);
+            video.set_size(if pause { size(px(0.), px(0.)) } else { tile }, window);
+        }
+        let image = video.and_then(|video| video.image());
+        let key = (face.identity.to_string(), Feed::Screen);
+        div()
+            .id(SharedString::from(if small {
+                "tua-tela-faixa"
+            } else {
+                "tua-tela"
+            }))
+            .relative()
+            .w(tile.width)
+            .h(tile.height)
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(radius)
+            .bg(rgb(theme::BLACK))
+            .cursor_pointer()
+            .when_some(image, |tile, image| {
+                tile.child(
+                    img(image)
+                        .size_full()
+                        .rounded(radius)
+                        .object_fit(ObjectFit::Contain),
+                )
+            })
+            .when(pause && !small, |tile| tile.child(paused()))
+            .when(pause && small, |tile| {
+                tile.child(div().absolute().inset_0().bg(tint(theme::BLACK, 0.6)))
+            })
+            .child(div().absolute().top_2().left_2().child(live_badge(
+                SharedString::from(format!("ao-vivo-{}", face.identity)),
+                background,
+                &face.viewers,
+            )))
+            .child(
+                h_flex()
+                    .absolute()
+                    .left_3()
+                    .right_3()
+                    .bottom_2()
+                    .child(name_label("Tua tela".into())),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.watch(Some(key.clone()), cx)))
             .into_any_element()
     }
 
@@ -448,7 +524,7 @@ impl Peep {
                         if !(*feed == Feed::Screen
                             && face.identity.as_ref() == identity.as_str()) =>
                     {
-                        Some(self.screen_tile(face, STRIP_TILE, true, cx))
+                        Some(self.screen_tile(face, STRIP_TILE, true, window, cx))
                     }
                     Tile::Person(face)
                         if face.camera
@@ -497,6 +573,10 @@ impl Peep {
             Tile::Person(face) if face.identity.as_ref() == identity.as_str() => Some(face.clone()),
             _ => None,
         });
+        let screen = *feed == Feed::Screen;
+        // A minha própria tela no palco: a prévia a 30 fps, pausada com a janela sem foco.
+        let mine = screen && face.as_ref().is_some_and(|face| face.me);
+        let pause = mine && !window.is_window_active();
         let video = self.video(identity, *feed);
         let image = video.and_then(|video| video.image());
         // O tamanho que o vídeo ocupa: com a proporção do quadro que chegou, senão 16:9.
@@ -505,12 +585,12 @@ impl Peep {
             frame.width.0 as f32 / frame.height.0.max(1) as f32
         });
         if let Some(video) = video {
-            video.set_size(
-                fit(size(area.width, area.height - strip_height), aspect),
-                window,
-            );
+            if mine {
+                video.set_rate(30);
+            }
+            let shown = fit(size(area.width, area.height - strip_height), aspect);
+            video.set_size(if pause { size(px(0.), px(0.)) } else { shown }, window);
         }
-        let screen = *feed == Feed::Screen;
         let chip = h_flex()
             .absolute()
             .top_3()
@@ -530,9 +610,11 @@ impl Peep {
                             .child(name_label(face.name.clone()))
                     })
                     .when(screen, |chip| {
+                        let viewers = face.as_ref().map_or(&[][..], |face| &face.viewers);
                         chip.child(live_badge(
                             SharedString::from(format!("ao-vivo-palco-{identity}")),
                             background,
+                            viewers,
                         ))
                     }),
             )
@@ -568,6 +650,7 @@ impl Peep {
             .when_some(image, |stage, image| {
                 stage.child(img(image).size_full().object_fit(ObjectFit::Contain))
             })
+            .when(pause, |stage| stage.child(paused()))
             .when(
                 video.is_some_and(|video| video.image().is_none()),
                 |stage| {

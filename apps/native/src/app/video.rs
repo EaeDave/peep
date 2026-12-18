@@ -14,9 +14,12 @@ use crate::room::{Feed, Picture, Session, Watch};
 static METER: LazyLock<bool> = LazyLock::new(|| std::env::var_os("PEEP_FPS").is_some());
 
 pub(super) struct Video {
+    key: (String, Feed),
     /// Soltar cancela a assinatura. A tarefa que espera os quadros tem a outra cópia.
     watch: Rc<Watch>,
     frames: Frames,
+    /// Para a medição: desde quando, e quantos quadros convertidos e desenhados até ali.
+    mark: (Instant, u64, u64),
     _feed: Task<()>,
 }
 
@@ -72,40 +75,22 @@ impl Frames {
 }
 
 impl Video {
+    /// O quadro só é pego quando a janela desenha (`present`): a janela que não desenha (escondida
+    /// atrás de outra) deixa a prévia da minha tela parar.
     pub(super) fn new(session: &Session, key: (String, Feed), cx: &mut Context<Peep>) -> Self {
         let watch = Rc::new(session.watch(&key.0, key.1));
         let frames = watch.clone();
         let feed = cx.spawn(async move |this, cx| {
-            let mut mark = (Instant::now(), frames.decoded(), 0);
             loop {
-                let picture = frames.next().await;
-                let alive = this.update(cx, |this, cx| {
-                    let Some(video) = this.video_mut(&key) else {
-                        return;
-                    };
-                    if video.frames.push(picture).is_none() {
-                        return;
-                    }
-                    cx.notify();
-                    if *METER && mark.0.elapsed() >= Duration::from_secs(1) {
-                        let seconds = mark.0.elapsed().as_secs_f64();
-                        let decoded = frames.decoded();
-                        eprintln!(
-                            "vídeo {} {:?}: {:.1} fps convertidos, {:.1} fps desenhados",
-                            key.0,
-                            key.1,
-                            (decoded - mark.1) as f64 / seconds,
-                            (video.frames.drawn - mark.2) as f64 / seconds,
-                        );
-                        mark = (Instant::now(), decoded, video.frames.drawn);
-                    }
-                });
-                if alive.is_err() {
+                frames.arrived().await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
             }
         });
         Self {
+            key,
+            mark: (Instant::now(), watch.decoded(), 0),
             watch,
             frames: Frames::default(),
             _feed: feed,
@@ -119,8 +104,28 @@ impl Video {
             .set_size(size.width.as_f32() as u32, size.height.as_f32() as u32);
     }
 
+    /// Quantos quadros por segundo bastam (só a prévia da minha tela usa).
+    pub(super) fn set_rate(&self, fps: u32) {
+        self.watch.set_rate(fps);
+    }
+
     pub(super) fn present(&mut self, window: &mut Window) {
+        if let Some(picture) = self.watch.latest() {
+            self.frames.push(picture);
+        }
         self.frames.present(window);
+        if *METER && self.mark.0.elapsed() >= Duration::from_secs(1) {
+            let seconds = self.mark.0.elapsed().as_secs_f64();
+            let decoded = self.watch.decoded();
+            eprintln!(
+                "vídeo {} {:?}: {:.1} fps convertidos, {:.1} fps desenhados",
+                self.key.0,
+                self.key.1,
+                (decoded - self.mark.1) as f64 / seconds,
+                (self.frames.drawn - self.mark.2) as f64 / seconds,
+            );
+            self.mark = (Instant::now(), decoded, self.frames.drawn);
+        }
     }
 
     pub(super) fn image(&self) -> Option<Arc<RenderImage>> {

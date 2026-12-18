@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::room::Join;
+use crate::room::{Join, Still};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Person {
@@ -15,6 +15,9 @@ pub struct Person {
     pub mic: bool,
     pub camera: bool,
     pub screen: bool,
+    /// Quando chegou a última miniatura da tela dela; `None` sem miniatura.
+    #[serde(default)]
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -122,12 +125,38 @@ pub async fn join(base: String, secret: String, code: String, name: String) -> R
     let request = HTTP
         .post(format!("{base}/rooms/{code}/join"))
         .json(&serde_json::json!({ "name": name }));
+    let still = Still {
+        url: format!("{base}/rooms/{code}/preview"),
+        secret: secret.clone(),
+    };
     send::<Joined>(request, secret, true)
         .await
         .map(|joined| Join {
             url: joined.url,
             token: joined.token,
+            still: Some(still),
         })
+}
+
+/// A última miniatura da tela de `identity` na sala `code`, em JPEG.
+pub async fn still(
+    base: String,
+    secret: String,
+    code: String,
+    identity: String,
+) -> Result<Vec<u8>, Error> {
+    let answer = async move {
+        let response = HTTP
+            .get(format!("{base}/rooms/{code}/preview/{identity}"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .and_then(|response| response.error_for_status())
+            .map_err(|_| Error::Offline)?;
+        let bytes = response.bytes().await.map_err(|_| Error::Offline)?;
+        Ok(bytes.to_vec())
+    };
+    RUNTIME.spawn(answer).await.unwrap_or(Err(Error::Offline))
 }
 
 #[cfg(test)]
