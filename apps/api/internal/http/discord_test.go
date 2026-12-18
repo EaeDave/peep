@@ -56,8 +56,9 @@ func TestDiscordLifecycle(t *testing.T) {
 	if res.Code != 201 || len(messages) != 1 || messages[0] != "🟢 Rafa @everyone criou a sala "+created.Code+"." {
 		t.Fatalf("create: %d %v", res.Code, messages)
 	}
+	room := created.Code
 	send := func(id, event string, signed bool) int {
-		body, _ := json.Marshal(map[string]any{"id": id, "event": event, "room": map[string]string{"name": created.Code}, "participant": map[string]string{"name": "Rafa @everyone", "identity": "person"}})
+		body, _ := json.Marshal(map[string]any{"id": id, "event": event, "room": map[string]string{"name": room}, "participant": map[string]string{"name": "Rafa @everyone", "identity": "person"}})
 		r := httptest.NewRequest("POST", "/webhooks/livekit", strings.NewReader(string(body)))
 		if signed {
 			hash := sha256.Sum256(body)
@@ -102,6 +103,21 @@ func TestDiscordLifecycle(t *testing.T) {
 	}
 	if len(chats.History(created.Code)) != 0 {
 		t.Fatal("finished room kept its chat")
+	}
+	// A fixed room that empties loses its chat, but nothing closed: no notice.
+	fixed, err := store.AddFixed("Geral", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	room = fixed.Code
+	if _, err := chats.Post(room, "Rafa", "rafa-1", "oi", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if c := send("end-fixed", "room_finished", true); c != 204 || len(messages) != 4 {
+		t.Fatalf("fixed room announced as closed: %d %v", c, messages)
+	}
+	if len(chats.History(room)) != 0 || !store.IsFixed(room) {
+		t.Fatal("empty fixed room kept its chat or was removed")
 	}
 	// Secret-bearing transport errors must not escape to callers/logs.
 	cfg.DiscordWebhookURL = "http://127.0.0.1:1/secret-token"

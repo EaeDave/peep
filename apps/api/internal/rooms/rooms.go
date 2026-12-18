@@ -117,6 +117,13 @@ func (s *Store) fixedIndex(code string) int {
 	return slices.IndexFunc(s.fixed, func(f Fixed) bool { return f.Code == code })
 }
 
+// IsFixed reports whether code is a fixed room.
+func (s *Store) IsFixed(code string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fixedIndex(code) >= 0
+}
+
 // saveFixed replaces the file atomically (temp file + rename). Caller holds mu.
 func (s *Store) saveFixed(list []Fixed) error {
 	b, err := json.MarshalIndent(list, "", "  ")
