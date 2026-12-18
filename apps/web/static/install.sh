@@ -50,11 +50,28 @@ trap 'rm -rf -- "$tmp"' EXIT
 # the previous release even after a new one is published.
 release=latest
 [[ -z $version ]] || release=tags/$version
-fetch "$releases/$release" > "$tmp/release.json"
-tag=$(jq -er '.tag_name' "$tmp/release.json")
+if fetch "$releases/$release" > "$tmp/release.json" 2>/dev/null; then
+  tag=$(jq -er '.tag_name' "$tmp/release.json")
+elif [[ -z ${PEEP_RELEASES_API:-} ]]; then
+  # The API allows 60 anonymous requests an hour per IP (shared behind a NAT): past that, the
+  # latest tag comes from the release page's redirect and the assets from their versioned URLs.
+  echo 'peep: GitHub API unavailable (rate limit?); resolving the release from its page.' >&2
+  rm -f "$tmp/release.json"
+  tag=$version
+  if [[ -z $tag ]]; then
+    tag=$(fetch --output /dev/null --write-out '%{url_effective}' https://github.com/EaeDave/peep/releases/latest)
+    tag=${tag##*/}
+  fi
+else
+  fail 'Could not read the release.'
+fi
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Release has an unexpected tag.'
 download() {
   local url
+  if [[ ! -f $tmp/release.json ]]; then
+    fetch "$downloads$tag/$1" --output "$tmp/$1"
+    return
+  fi
   url=$(jq -er --arg name "$1" '[.assets[] | select(.name == $name)] | if length == 1 then .[0].browser_download_url else error("Missing or ambiguous asset \($name)") end' "$tmp/release.json")
   [[ $url == "$downloads$tag/$1" ]] || fail "Release returned an unexpected URL for $1."
   fetch "$url" --output "$tmp/$1"
