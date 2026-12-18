@@ -35,16 +35,22 @@ pub fn read(dir: &Path) -> Found {
     files.sort();
     let mut found = Found::default();
     for bytes in files.iter().filter_map(|path| std::fs::read(path).ok()) {
-        let last = |name: &str| last_value(&bytes, name);
-        found.api_url = last("apiUrl").or(found.api_url);
-        found.secret = last("secret").or(found.secret);
-        found.name = last("name").or(found.name);
+        // Um arquivo mais novo que apaga a chave também vale.
+        let newer = |name: &str, old: &mut Option<String>| {
+            if let Some(value) = last_value(&bytes, name) {
+                *old = value;
+            }
+        };
+        newer("apiUrl", &mut found.api_url);
+        newer("secret", &mut found.secret);
+        newer("name", &mut found.name);
     }
     found
 }
 
-/// O último valor gravado de `peep.<name>` nestes bytes. Vazio conta como ausente.
-fn last_value(bytes: &[u8], name: &str) -> Option<String> {
+/// O último registro de `peep.<name>` nestes bytes: `None` se não há nenhum, `Some(None)` se ele
+/// apaga ou grava vazio.
+fn last_value(bytes: &[u8], name: &str) -> Option<Option<String>> {
     let key = format!("{ORIGIN}{name}").into_bytes();
     let mut value = None;
     let mut from = 0;
@@ -55,7 +61,7 @@ fn last_value(bytes: &[u8], name: &str) -> Option<String> {
             continue;
         }
         if bytes[at - 2] == 0 {
-            value = None;
+            value = Some(None);
             continue;
         }
         if bytes[at - 2] != 1 {
@@ -67,7 +73,7 @@ fn last_value(bytes: &[u8], name: &str) -> Option<String> {
         let Some(raw) = bytes.get(from + start..from + start + length) else {
             continue;
         };
-        value = decode(raw).filter(|text| !text.trim().is_empty());
+        value = Some(decode(raw).filter(|text| !text.trim().is_empty()));
     }
     value
 }
@@ -132,22 +138,20 @@ mod tests {
             .chain("Léo".encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         log.extend(record(1, "name", Some(&name)));
-        assert_eq!(last_value(&log, "secret").as_deref(), Some("nova"));
-        assert_eq!(
-            last_value(&log, "apiUrl").as_deref(),
-            Some("https://peep-api.exemplo")
-        );
-        assert_eq!(last_value(&log, "name").as_deref(), Some("Léo"));
+        let last = |name| last_value(&log, name).flatten();
+        assert_eq!(last("secret").as_deref(), Some("nova"));
+        assert_eq!(last("apiUrl").as_deref(), Some("https://peep-api.exemplo"));
+        assert_eq!(last("name").as_deref(), Some("Léo"));
     }
 
     #[test]
     fn a_deleted_or_empty_key_counts_as_missing() {
         let mut log = record(1, "secret", Some(b"\x01chave"));
         log.extend(record(0, "secret", None));
-        assert_eq!(last_value(&log, "secret"), None);
+        assert_eq!(last_value(&log, "secret"), Some(None));
         assert_eq!(
             last_value(&record(1, "name", Some(b"\x01  ")), "name"),
-            None
+            Some(None)
         );
         assert_eq!(last_value(b"nada aqui", "secret"), None);
     }

@@ -155,8 +155,9 @@ impl Config {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        // Só o arquivo de verdade: um caminho de teste não puxa o que o app antigo guardou.
         #[cfg(windows)]
-        if !path.exists() {
+        if !path.exists() && path == Self::path() {
             config.import_tauri();
         }
         config.remember_current();
@@ -176,7 +177,8 @@ impl Config {
         // Sem servidor salvo, o app antigo usava o do build; o release passa o mesmo.
         let api_url = found
             .api_url
-            .or_else(|| option_env!("PEEP_API_URL").map(str::to_owned));
+            .or_else(|| option_env!("PEEP_API_URL").map(str::to_owned))
+            .filter(|url| !url.is_empty());
         if let (Some(api_url), Some(secret)) = (api_url, found.secret) {
             self.api_url = api_url.trim_end_matches('/').to_owned();
             self.invite_secret = secret;
