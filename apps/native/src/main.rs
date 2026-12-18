@@ -368,20 +368,23 @@ fn file(path: String, source: NativeVideoSource, fps: u32, counters: Arc<Counter
     }
 }
 
-/// A tela de verdade pelo capturador do libwebrtc, reduzida para 1080p quando o monitor é maior.
+/// A tela de verdade pelo capturador do libwebrtc, reduzida quando o monitor passa de 1920x1080.
 fn screen(source: NativeVideoSource, fps: u32, counters: Arc<Counters>) {
-    // No Wayland a escolha da tela é do portal do sistema; nos outros, a primeira tela.
+    // No Wayland a escolha da tela é do portal do sistema; no X11 e no Windows, a primeira tela.
     #[cfg(target_os = "linux")]
-    let kind = DesktopCaptureSourceType::Generic;
+    let (kind, portal) = match std::env::var_os("WAYLAND_DISPLAY") {
+        Some(_) => (DesktopCaptureSourceType::Generic, true),
+        None => (DesktopCaptureSourceType::Screen, false),
+    };
     #[cfg(not(target_os = "linux"))]
-    let kind = DesktopCaptureSourceType::Screen;
+    let (kind, portal) = (DesktopCaptureSourceType::Screen, false);
     let mut options = DesktopCapturerOptions::new(kind);
     options.set_include_cursor(true);
     let Some(mut capturer) = DesktopCapturer::new(options) else {
         eprintln!("captura de tela indisponível neste sistema");
         std::process::exit(1);
     };
-    let first = if cfg!(target_os = "linux") {
+    let first = if portal {
         None
     } else {
         capturer.get_source_list().into_iter().next()
@@ -409,11 +412,11 @@ fn screen(source: NativeVideoSource, fps: u32, counters: Arc<Counters>) {
             w,
             h,
         );
-        let buffer = if h > HEIGHT as i32 {
-            full.scale(w * HEIGHT as i32 / h, HEIGHT as i32)
-        } else {
-            full.scale(w, h)
-        };
+        // Cabe em 1920x1080 sem esticar, como o modo Jogo de hoje; lados pares para o encoder.
+        let fit = (WIDTH as f64 / w as f64)
+            .min(HEIGHT as f64 / h as f64)
+            .min(1.0);
+        let buffer = full.scale((w as f64 * fit) as i32 & !1, (h as f64 * fit) as i32 & !1);
         let frame = VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             timestamp_us: start.elapsed().as_micros() as i64,
