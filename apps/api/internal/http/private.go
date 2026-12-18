@@ -102,12 +102,22 @@ func (s *Server) guestCode(bearer string, now time.Time) (string, bool) {
 	return parts[1], true
 }
 
-// roomAuth accepts the invite secret, or a guest bearer of the path's room.
+// roomAuth accepts a guest bearer of the path's room, or the invite secret for
+// a room that is not private (a private one stays hidden from key holders: 404).
 func (s *Server) roomAuth(h http.HandlerFunc) http.Handler {
 	want := []byte("Bearer " + s.cfg.InviteSecret)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := r.Header.Get("Authorization")
 		if subtle.ConstantTimeCompare([]byte(got), want) == 1 {
+			// code() adopts the room after a restart, marking it private from LiveKit.
+			code, ok := s.code(w, r)
+			if !ok {
+				return
+			}
+			if s.store.IsPrivate(code) {
+				writeErr(w, http.StatusNotFound, "room not found")
+				return
+			}
 			h(w, r)
 			return
 		}
@@ -206,7 +216,7 @@ func (s *Server) rotateLink(w http.ResponseWriter, r *http.Request) {
 		meta = parseMeta(rm.Metadata)
 	}
 	if !meta.Private {
-		writeErr(w, http.StatusNotFound, "not a private room")
+		writeErr(w, http.StatusNotFound, "room not found")
 		return
 	}
 	meta.Gen++

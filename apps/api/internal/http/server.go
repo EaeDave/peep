@@ -157,6 +157,8 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res["link"] = link
+		// Even the creator enters through this: the server key does not open a private room.
+		res["guest"] = s.guestBearer(code, time.Now().Add(GuestTTL))
 		slog.Info("private room created", "code", code)
 	} else {
 		slog.Info("room created", "code", code)
