@@ -23,9 +23,22 @@ foreach ($command in 'Invoke-RestMethod', 'Invoke-WebRequest', 'Get-Authenticode
 $tempDirectory = Join-Path ([IO.Path]::GetTempPath()) ('peep-install-' + [guid]::NewGuid().ToString('N'))
 try {
     # Resolve the assets via the API: GitHub's latest/download redirect can cache the previous release.
-    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/EaeDave/peep/releases/latest' -Headers @{ 'User-Agent' = 'Peep-Installer' } -UseBasicParsing
+    # The API allows 60 anonymous requests an hour per IP (shared by everyone behind the same NAT);
+    # past that, fall back to the redirect.
+    try {
+        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/EaeDave/peep/releases/latest' -Headers @{ 'User-Agent' = 'Peep-Installer' } -UseBasicParsing
+    } catch {
+        Write-Warning 'GitHub API unavailable (rate limit?); downloading the latest release directly.'
+        $release = $null
+    }
     New-Item -ItemType Directory -Path $tempDirectory | Out-Null
     function Get-ReleaseAsset([string]$name) {
+        if ($null -eq $release) {
+            $download = [uri]"https://github.com/EaeDave/peep/releases/latest/download/$name"
+            $path = Join-Path $tempDirectory $name
+            Invoke-WebRequest -Uri $download -OutFile $path -UseBasicParsing
+            return $path
+        }
         $assets = @($release.assets | Where-Object { $_.name -ceq $name })
         if ($assets.Count -ne 1) {
             throw "The latest release must contain exactly one $name."
@@ -98,7 +111,8 @@ try {
     $shortcut.TargetPath = $target
     $shortcut.WorkingDirectory = $directory
     $shortcut.Save()
-    Write-Host "Peep $($release.tag_name) installed. Open it from the Start menu. Existing configuration was preserved."
+    $version = if ($release) { $release.tag_name } else { '(latest)' }
+    Write-Host "Peep $version installed. Open it from the Start menu. Existing configuration was preserved."
 } finally {
     if (Test-Path -LiteralPath $tempDirectory) {
         Remove-Item -LiteralPath $tempDirectory -Recurse -Force
