@@ -1,0 +1,31 @@
+# Executável de teste do PEEP-17 para Windows (tela em 1080p a 60 fps no app nativo).
+# Roda só quando apps/native muda; o .exe sai como artefato do PR.
+name: native-teste
+
+on:
+  pull_request:
+    paths: ['apps/native/**', '.github/workflows/native-teste.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/native
+
+      - run: cargo build --release --locked
+        working-directory: apps/native
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peep-native-windows
+          path: apps/native/target/release/peep-native.exe
+          if-no-files-found: error
