@@ -256,12 +256,7 @@ impl Chat {
     pub fn new(server: ChatServer, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scroller =
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 6)
-                .submit_on_enter(true)
-                .placeholder("Mensagem")
-        });
+        let composer = Self::composer(window, cx);
         let subscriptions = [
             cx.observe(&scroller, |this, scroller, cx| {
                 if !scroller.read(cx).is_scrolled_up() {
@@ -300,6 +295,26 @@ impl Chat {
         .detach();
         this.load(cx);
         this
+    }
+
+    fn composer(window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("Mensagem")
+        })
+    }
+
+    /// Passa o chat para uma janela nova (a que volta da bandeja): só a caixa de texto é da
+    /// janela; mensagens, envios em curso e não lidas continuam.
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.composer.read(cx).value();
+        self.composer = Self::composer(window, cx);
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(typed, window, cx));
+        self._subscriptions[1] = cx.subscribe_in(&self.composer, window, Self::on_composer);
+        cx.notify();
     }
 
     /// Busca o histórico. Roda ao abrir; vale chamar de novo quando a sala reconecta, porque o

@@ -261,13 +261,14 @@ impl Peep {
     /// A janela foi fechada para a bandeja e abriu de novo: o que era da anterior (campos e o
     /// foco) é refeito nesta. A sala não depende da janela e segue igual.
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // O chat também é da janela antiga: refeito nesta.
-        if let Some(room) = &mut self.room {
-            room.chat = None;
-            room._chat.clear();
-        }
-        if let Some(chat) = self.chat_for(window, cx) {
-            self.wire_chat(chat, cx);
+        // A caixa de texto do chat também é da janela antiga.
+        match self.room.as_ref().and_then(|room| room.chat.clone()) {
+            Some(chat) => chat.update(cx, |chat, cx| chat.attach(window, cx)),
+            None => {
+                if let Some(chat) = self.chat_for(window, cx) {
+                    self.wire_chat(chat, cx);
+                }
+            }
         }
         let typed = self.code.read(cx).value();
         (self.code, self._code_events) = Self::code_input(window, cx);
@@ -531,8 +532,7 @@ impl Peep {
             }));
         }
         room.snapshot = Some(snapshot.clone());
-        // A caixa de texto do chat é de uma janela: com a janela fechada na bandeja, o chat nasce
-        // quando ela voltar (`attach`).
+        // O chat precisa de uma janela: com ela fechada na bandeja, nasce quando ela voltar.
         if self.room.as_ref().is_some_and(|room| room.chat.is_none())
             && let Some(chat) = cx
                 .with_window(cx.entity_id(), |window, cx| self.chat_for(window, cx))
