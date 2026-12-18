@@ -651,17 +651,24 @@ impl Render for Peep {
         )
         .child(main.flex_1().min_w_0().h_full())
         .when_some(chat, |root, chat| {
+            // A borda da esquerda é do próprio chat.
             let panel = div()
                 .w(chat_width)
                 .h_full()
                 .flex_shrink_0()
                 .overflow_hidden()
-                .border_l_1()
-                .border_color(border)
                 .child(div().w(CHAT_WIDTH).h_full().child(chat));
             if overlay {
-                root.relative()
-                    .child(panel.absolute().top_0().right_0().shadow_lg())
+                // Abaixo da barra do topo: o balão que fecha o chat continua à mão.
+                root.relative().child(
+                    panel
+                        .absolute()
+                        .top(BAR)
+                        .bottom_0()
+                        .right_0()
+                        .h_auto()
+                        .shadow_lg(),
+                )
             } else {
                 root.child(panel)
             }

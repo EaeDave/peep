@@ -164,16 +164,14 @@ impl Peep {
             return enter
                 .size(px(40.))
                 .tooltip(SharedString::from(room.label()))
+                // A contagem ao lado do ícone: com dois dígitos, sobreposta, ela era cortada.
                 .child(
-                    div()
-                        .relative()
-                        .child(icon)
+                    h_flex()
+                        .gap(px(1.))
+                        .child(icon.small())
                         .when(!faces.is_empty(), |icon| {
                             icon.child(
                                 div()
-                                    .absolute()
-                                    .left(px(14.))
-                                    .top(px(8.))
                                     .text_size(px(11.))
                                     .font_semibold()
                                     .child(faces.len().to_string()),

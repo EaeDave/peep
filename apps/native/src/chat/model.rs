@@ -106,7 +106,8 @@ impl Log {
 /// Mensagens seguidas da mesma pessoa em menos de 5 minutos dividem um cabeçalho, como no web.
 /// Cada lado é (identidade, hora em ms).
 pub fn grouped(previous: (&str, i64), next: (&str, i64)) -> bool {
-    previous.0 == next.0 && next.1 - previous.1 < 5 * 60_000
+    // Fora de ordem (o servidor grava na ordem em que recebe) começa grupo novo, com a hora.
+    previous.0 == next.0 && (0..5 * 60_000).contains(&(next.1 - previous.1))
 }
 
 /// Os trechos de `text` que são endereços http(s), em bytes. Só esses esquemas: o texto vem de
@@ -381,6 +382,7 @@ mod tests {
         assert!(grouped(("ana", 0), ("ana", 5 * minute - 1)));
         assert!(!grouped(("ana", 0), ("ana", 5 * minute)));
         assert!(!grouped(("ana", 0), ("léo", minute)));
+        assert!(!grouped(("ana", minute), ("ana", 0)));
     }
 
     #[test]
