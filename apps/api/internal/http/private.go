@@ -224,8 +224,11 @@ func (s *Server) inviteJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	s.store.Adopt(code, time.Unix(rm.CreationTime, 0), now)
-	s.store.SetPrivate(code, rm.CreationTime, meta.Gen)
+	// The link changed while this request ran: it no longer opens the room.
+	if s.store.SetPrivate(code, rm.CreationTime, meta.Gen, now) != meta.Gen {
+		writeErr(w, http.StatusNotFound, "link not found")
+		return
+	}
 	jwt, err := token.Issue(s.cfg.APIKey, s.cfg.APISecret, code, name)
 	if err != nil {
 		slog.Error("issue token", "err", err)
@@ -272,7 +275,7 @@ func (s *Server) rotateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "livekit unavailable")
 		return
 	}
-	s.store.SetPrivate(code, rm.CreationTime, meta.Gen)
+	s.store.SetPrivate(code, rm.CreationTime, meta.Gen, time.Now())
 	link := s.link(rm, meta.Gen)
 	data, _ := json.Marshal(map[string]string{"link": link})
 	topic := LinkTopic

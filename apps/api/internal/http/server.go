@@ -169,7 +169,7 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 	res := map[string]any{"code": code, "expiresAt": exp.UTC().Format(time.RFC3339)}
 	if b.Private {
 		// Never announced: the code would let any key holder in.
-		s.store.SetPrivate(code, rm.CreationTime, 0)
+		s.store.SetPrivate(code, rm.CreationTime, 0, time.Now())
 		res["link"] = s.link(rm, 0)
 		// Even the creator enters through this: the server key does not open a private room.
 		res["guest"] = s.guestBearer(code, rm.CreationTime, 0, time.Now().Add(GuestTTL))
@@ -207,9 +207,10 @@ func (s *Server) code(w http.ResponseWriter, r *http.Request) (string, bool) {
 		writeErr(w, http.StatusNotFound, "room not found")
 		return "", false
 	}
-	s.store.Adopt(code, time.Unix(res.Rooms[0].CreationTime, 0), now)
 	if meta := parseMeta(res.Rooms[0].Metadata); meta.Private {
-		s.store.SetPrivate(code, res.Rooms[0].CreationTime, meta.Gen)
+		s.store.SetPrivate(code, res.Rooms[0].CreationTime, meta.Gen, now)
+	} else {
+		s.store.Adopt(code, time.Unix(res.Rooms[0].CreationTime, 0), now)
 	}
 	slog.Info("room recovered from livekit", "code", code)
 	return code, true

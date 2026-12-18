@@ -234,6 +234,49 @@ func TestPrivateRoom(t *testing.T) {
 	}
 }
 
+// bodyHook runs fn when the handler starts reading the body, so a test can put
+// another request in the middle of one.
+type bodyHook struct {
+	fn   func()
+	body io.Reader
+}
+
+func (b *bodyHook) Read(p []byte) (int, error) {
+	if b.fn != nil {
+		b.fn()
+		b.fn = nil
+	}
+	return b.body.Read(p)
+}
+
+// A link change landing while a join by the old link is being handled must not
+// bring the revoked bearers back, and that join gets no access.
+func TestRotateDuringInviteJoin(t *testing.T) {
+	lk := &sentLK{fakeLK: fakeLK{live: map[string]int64{}}}
+	chats, _ := chat.New(t.TempDir())
+	h := New(Config{APIKey: "k", APISecret: "secretsecretsecretsecretsecret12", InviteSecret: "inv"}, newStore(t), lk, chats).Handler()
+	var created struct{ Code, Link, Guest string }
+	json.Unmarshal(request(h, "POST", "/rooms", "inv", `{"name":"Rafa","private":true}`).Body.Bytes(), &created)
+	room := "/rooms/" + created.Code
+
+	var rotated int
+	r := httptest.NewRequest("POST", "/invites/"+created.Link+"/join", &bodyHook{
+		fn:   func() { rotated = request(h, "POST", room+"/link", created.Guest, "").Code },
+		body: strings.NewReader(`{"name":"Bia"}`),
+	})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if rotated != http.StatusOK {
+		t.Fatalf("rotate in the middle: %d", rotated)
+	}
+	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "guest") {
+		t.Errorf("join by the link revoked mid-request: %d %s", w.Code, w.Body)
+	}
+	if c := request(h, "GET", room, created.Guest, "").Code; c != http.StatusUnauthorized {
+		t.Errorf("revoked bearer valid again: %d", c)
+	}
+}
+
 // The webhook of a private room posts nothing to Discord.
 func TestPrivateRoomWebhookSilent(t *testing.T) {
 	called := 0

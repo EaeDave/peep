@@ -163,3 +163,25 @@ func TestSweep(t *testing.T) {
 		t.Fatalf("max age not enforced")
 	}
 }
+
+// SetPrivate registers an unknown code and, for the same LiveKit room, never
+// lowers the link generation; a new room under the same code starts over.
+func TestSetPrivate(t *testing.T) {
+	s := newStore(t, t.TempDir())
+	now := time.Now()
+	if got := s.SetPrivate("PRV-ROM", 100, 2, now); got != 2 {
+		t.Fatalf("register: gen %d", got)
+	}
+	if created, gen, ok := s.PrivateState("PRV-ROM"); !ok || created != 100 || gen != 2 || !s.Exists("PRV-ROM", now) {
+		t.Fatalf("not registered as private: %d %d %v", created, gen, ok)
+	}
+	if got := s.SetPrivate("PRV-ROM", 100, 1, now); got != 2 {
+		t.Errorf("stale generation lowered it to %d", got)
+	}
+	if got := s.SetPrivate("PRV-ROM", 100, 3, now); got != 3 {
+		t.Errorf("newer generation: %d", got)
+	}
+	if got := s.SetPrivate("PRV-ROM", 200, 0, now); got != 0 {
+		t.Errorf("new room with the same code kept gen %d", got)
+	}
+}

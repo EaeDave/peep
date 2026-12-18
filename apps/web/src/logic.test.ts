@@ -20,6 +20,9 @@ test("private room link opens the app with its API and site", () => {
   expect(deepLink(link, "https://api.dev/peep?a=1&b", "https://peep.dev")).toBe(
     `peep://s/${link}?api=https%3A%2F%2Fapi.dev%2Fpeep%3Fa%3D1%26b&web=https%3A%2F%2Fpeep.dev`,
   );
+  expect(deepLink(link, "", "https://peep.dev")).toBe(
+    `peep://s/${link}?web=https%3A%2F%2Fpeep.dev`,
+  );
 });
 
 test("install command per system", () => {

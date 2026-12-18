@@ -18,9 +18,11 @@ export function installCommand(
 export const roomLink = (pathname: string): string | null =>
   /^\/s\/([A-Za-z0-9_-]{22,64})\/?$/.exec(pathname)?.[1] ?? null;
 
-/** What the app is opened with: the link plus the API and site it belongs to. */
-export const deepLink = (link: string, apiUrl: string, origin: string) =>
-  `peep://s/${link}?api=${encodeURIComponent(apiUrl)}&web=${encodeURIComponent(origin)}`;
+/** What the app is opened with: the link plus the API (when the build knows it; else the app's config) and site. */
+export function deepLink(link: string, apiUrl: string, origin: string) {
+  const api = apiUrl ? `api=${encodeURIComponent(apiUrl)}&` : "";
+  return `peep://s/${link}?${api}web=${encodeURIComponent(origin)}`;
+}
 
 export type Person = {
   identity: string;
