@@ -140,6 +140,9 @@ impl Engine {
             });
             return;
         };
+        // Som que falhou nesta transmissão só tenta de novo quando a pessoa religa, ou quando
+        // muda de programa no Windows.
+        let mut retry_sound = !screen.share.sound;
         if screen.share.source != share.source {
             screen.id = self.published.next();
             screen.capture = Capture::start(
@@ -153,6 +156,7 @@ impl Engine {
                 && let Some(sound) = screen.sound.take()
             {
                 unpublish(&local, sound.track.sid()).await;
+                retry_sound = true;
             }
         }
         if screen.share.quality != quality {
@@ -178,7 +182,9 @@ impl Engine {
             }
         }
         match (share.sound, screen.sound.take()) {
-            (true, None) => screen.sound = self.start_sound(&local, share.source).await,
+            (true, None) if retry_sound => {
+                screen.sound = self.start_sound(&local, share.source).await
+            }
             (false, Some(sound)) => unpublish(&local, sound.track.sid()).await,
             (_, sound) => screen.sound = sound,
         }

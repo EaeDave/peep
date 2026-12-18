@@ -474,7 +474,7 @@ fn inbound(stats: &[RtcStats]) -> Vec<Rtc> {
             rid: String::new(),
             fps: i.inbound.frames_per_second,
             seconds: i.inbound.total_decode_time,
-            bytes: 0,
+            bytes: i.inbound.bytes_received,
             size: (i.inbound.frame_width, i.inbound.frame_height),
             codec: i.inbound.decoder_implementation.clone(),
             note: format!("{} descartados", i.inbound.frames_dropped),
@@ -512,12 +512,13 @@ async fn measure(
     let mut system = sysinfo::System::new();
     let process = sysinfo::ProcessRefreshKind::new().with_cpu().with_memory();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let (mut last, mut last_sent) = ([0u64; 3], 0u64);
+    let (mut last, mut last_sent, mut last_received) = ([0u64; 3], 0u64, 0u64);
     let (mut previous_out, mut previous_in) = (HashMap::new(), HashMap::new());
     let (mut top, mut seen) = (Rtc::default(), Rtc::default());
     let mut sizes = BTreeMap::new();
-    // captura, encode, ms por quadro no encode, kbps, decode, ms por quadro no decode, recebidos, desenhados, CPU, memória
-    let mut sums = [0f64; 10];
+    // captura, encode, ms por quadro no encode, kbps, decode, ms por quadro no decode, recebidos,
+    // desenhados, CPU, memória, kbps recebidos
+    let mut sums = [0f64; 11];
     let (mut samples, mut min_encoded, mut min_drawn) = (0u32, f64::MAX, f64::MAX);
     println!(
         "  s  captura  encode  ms/q    tamanho   kbps  decode  ms/q  recebe  desenha  CPU%núcleo  MiB"
@@ -579,6 +580,7 @@ async fn measure(
             (now[2] - last[2]) as f64,
             cpu,
             mib,
+            seen.bytes.saturating_sub(last_received) as f64 * 8.0 / 1000.0,
         ];
         println!(
             "{second:3}  {:7.0}  {:6.0}  {:4.1}  {:>9}  {:5.0}  {:6.0}  {:4.1}  {:6.0}  {:7.0}  {:10.0}  {:3.0}",
@@ -603,7 +605,7 @@ async fn measure(
             min_drawn = min_drawn.min(row[7]);
             *sizes.entry(top.size).or_insert(0u32) += 1;
         }
-        (last, last_sent) = (now, sent);
+        (last, last_sent, last_received) = (now, sent, seen.bytes);
         previous_out = layers.into_iter().map(|l| (l.ssrc, l)).collect();
         previous_in = received.into_iter().map(|l| (l.ssrc, l)).collect();
     }
@@ -632,8 +634,8 @@ async fn measure(
             false => String::new(),
         };
         println!(
-            "recebido: {}x{} {} | decode {:.1} fps, {:.1} ms por quadro, {} | chegou ao app {:.1} fps{drawn}",
-            seen.size.0, seen.size.1, seen.codec, avg[4], avg[5], seen.note, avg[6]
+            "recebido: {}x{} {} | {:.0} kbps | decode {:.1} fps, {:.1} ms por quadro, {} | chegou ao app {:.1} fps{drawn}",
+            seen.size.0, seen.size.1, seen.codec, avg[10], avg[4], avg[5], seen.note, avg[6]
         );
     }
     println!(

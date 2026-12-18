@@ -7,13 +7,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, EventEmitter,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, RenderImage,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window,
-    div, img, prelude::FluentBuilder as _, px, rgb,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task,
+    Window, div, img, prelude::FluentBuilder as _, px, rgb,
 };
 
 use super::Peep;
@@ -32,12 +33,26 @@ pub(super) fn choice(
     let primary = cx.theme().primary;
     Button::new(id)
         .outline()
+        .large()
         .label(label)
-        .min_w(px(96.))
+        .min_w(px(110.))
         .disabled(!enabled)
         .when(selected, |button| {
             button.border_2().border_color(primary).font_bold()
         })
+}
+
+/// Uma linha clicável do menu, alinhada à esquerda.
+fn action(id: &'static str, text: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1p5()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_size(px(15.))
+        .hover(|row| row.bg(rgb(theme::HOVER)))
+        .child(text)
 }
 
 pub(super) fn heading(text: &'static str, cx: &App) -> Div {
@@ -309,6 +324,7 @@ impl Render for SharePanel {
                             .child(
                                 Button::new("cancelar-tela")
                                     .outline()
+                                    .large()
                                     .label("Cancelar")
                                     .on_click(
                                         cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Cancel)),
@@ -317,6 +333,7 @@ impl Render for SharePanel {
                             .child(
                                 Button::new("compartilhar")
                                     .primary()
+                                    .large()
                                     .label("Compartilhar")
                                     .disabled(!ready)
                                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
@@ -382,7 +399,12 @@ impl Peep {
         window.open_dialog(cx, move |dialog, _, _| {
             let closing = closing.clone();
             dialog
-                .title("Compartilhar tela")
+                .title(
+                    div()
+                        .text_size(px(20.))
+                        .font_semibold()
+                        .child("Compartilhar tela"),
+                )
                 .w(px(860.))
                 .on_close(move |_, window, cx| {
                     closing.update(cx, |panel, _| panel.release(window));
@@ -481,21 +503,13 @@ impl Peep {
                     .border_t_1()
                     .border_color(line)
                     .pt_2()
+                    .child(action("trocar-fonte", "Trocar janela ou tela").on_click(
+                        cx.listener(|this, _, window, cx| this.switch_source(window, cx)),
+                    ))
                     .child(
-                        Button::new("trocar-fonte")
-                            .ghost()
-                            .label("Trocar janela ou tela")
-                            .justify_start()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.switch_source(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("parar-tela")
-                            .ghost()
-                            .justify_start()
+                        action("parar-tela", "Parar transmissão")
+                            .font_semibold()
                             .text_color(rgb(theme::LIVE))
-                            .label("Parar transmissão")
                             .on_click(cx.listener(|this, _, _, _| {
                                 if let Some(session) =
                                     this.room.as_ref().and_then(|room| room.session.as_ref())

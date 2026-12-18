@@ -30,11 +30,12 @@ impl Default for Quality {
 }
 
 impl Quality {
-    /// Teto do VP9 em bits por segundo, por escolha (PEEP-28).
+    /// Teto do VP9 em bits por segundo, por escolha (tabela do PEEP-28; em 720p os 2 e 4 Mbps
+    /// dela perdiam quadros com jogo de verdade, medido).
     pub fn bitrate(self) -> u64 {
         let mbps = match (self.height, self.fps > 30) {
-            (..=720, false) => 2,
-            (..=720, true) => 4,
+            (..=720, false) => 3,
+            (..=720, true) => 5,
             (..=1080, false) => 6,
             (..=1080, true) => 12,
             (_, false) => 10,
@@ -318,7 +319,7 @@ mod tests {
                 mbps(1440, 30),
                 mbps(1440, 60)
             ],
-            [2, 4, 6, 12, 10, 18]
+            [3, 5, 6, 12, 10, 18]
         );
     }
 }
