@@ -346,8 +346,11 @@ impl Peep {
                     .bottom_2()
                     .gap_2()
                     .child(name_label(face.name.clone()))
-                    .when(!face.mic, |row| {
+                    .when(!face.mic || face.deafened, |row| {
                         row.child(Icon::new(IconName::MicOff).small().text_color(muted))
+                    })
+                    .when(face.deafened, |row| {
+                        row.child(Icon::new(IconName::HeadphoneOff).small().text_color(muted))
                     }),
             )
             // Por cima do vídeo, para o anel de quem fala não ficar escondido.

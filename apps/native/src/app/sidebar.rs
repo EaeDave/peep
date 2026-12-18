@@ -490,8 +490,12 @@ impl Peep {
                     &face.viewers,
                 ))
             })
-            .when(!face.mic, |row| {
+            // Com o som desligado o microfone também está: os dois ícones, como no Discord.
+            .when(!face.mic || face.deafened, |row| {
                 row.child(Icon::new(IconName::MicOff).small().text_color(muted))
+            })
+            .when(face.deafened, |row| {
+                row.child(Icon::new(IconName::HeadphoneOff).small().text_color(muted))
             })
             .when(face.camera, |row| {
                 row.child(Icon::new(IconName::Video).small().text_color(muted))

@@ -149,6 +149,8 @@ struct Face {
     name: SharedString,
     me: bool,
     mic: bool,
+    /// Desligou o som: não ouve a sala.
+    deafened: bool,
     camera: bool,
     screen: bool,
     speaking: bool,
@@ -178,6 +180,7 @@ impl From<&Person> for Face {
             name: SharedString::from(&person.name),
             me: false,
             mic: person.mic,
+            deafened: person.deafened,
             camera: person.camera,
             screen: person.screen,
             speaking: false,
@@ -193,6 +196,7 @@ impl From<&Member> for Face {
             name: SharedString::from(&member.name),
             me: member.me,
             mic: member.mic,
+            deafened: member.deafened,
             camera: member.camera,
             screen: member.screen,
             speaking: member.speaking,
@@ -1265,6 +1269,7 @@ mod tests {
             stream_volume: 1.,
             screen_size: None,
             watching: None,
+            deafened: false,
         };
         Snapshot {
             link,

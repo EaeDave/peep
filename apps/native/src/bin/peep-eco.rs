@@ -539,6 +539,22 @@ async fn audience(
         both && two && names.contains(&"Bia".to_owned()) && names.contains(&"Duda".to_owned()),
         names.join(", "),
     );
+    // A Duda desliga o som: a Ana vê o fone cortado dela, e assistir continua contando.
+    duda.set_deafened(true);
+    let deaf = until(ana_state, |s| {
+        named(s, "Duda").is_some_and(|duda| duda.deafened) && viewers(s, &ana_id) == 2
+    })
+    .await;
+    duda.set_deafened(false);
+    let hearing = until(ana_state, |s| {
+        named(s, "Duda").is_some_and(|duda| !duda.deafened)
+    })
+    .await;
+    checks.check(
+        "a Ana vê quando a Duda desliga e religa o som",
+        deaf && hearing,
+        "ensurdecido",
+    );
     drop(watching);
     drop(duda);
     let left = until(ana_state, |s| {
