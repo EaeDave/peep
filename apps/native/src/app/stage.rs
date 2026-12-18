@@ -464,7 +464,12 @@ impl Peep {
             .bg(rgb(theme::BLACK))
             .cursor_pointer()
             .when_some(image, |tile, image| {
-                tile.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                tile.child(
+                    img(image)
+                        .size_full()
+                        .rounded(radius)
+                        .object_fit(ObjectFit::Contain),
+                )
             })
             .when(pause && !small, |tile| tile.child(paused()))
             .when(pause && small, |tile| {

@@ -57,24 +57,34 @@ pub(crate) struct Mirror {
     last: Mutex<Option<Instant>>,
     /// Quando tirar a próxima miniatura. `None` sem destino, ou com uma sendo feita.
     due: Arc<Mutex<Option<Instant>>>,
+    /// Para onde vão as miniaturas, depois de `send_stills`.
+    still: Arc<Mutex<Option<Still>>>,
 }
 
 impl Mirror {
-    /// `still` traz a rota com a identidade de quem transmite; `None` não manda miniatura.
-    pub fn new(shown: Shown, still: Option<Still>) -> Self {
+    pub fn new(shown: Shown) -> Self {
         let (jobs, inbox) = std::sync::mpsc::sync_channel(1);
-        let due = Arc::new(Mutex::new(still.is_some().then(Instant::now)));
-        let next = due.clone();
+        let (due, still) = (Arc::default(), Arc::default());
+        let (next, to) = (Arc::clone(&due), Arc::clone(&still));
         std::thread::Builder::new()
             .name("previa-da-tela".into())
-            .spawn(move || work(inbox, still, &next))
+            .spawn(move || work(inbox, &to, &next))
             .expect("thread da prévia da tela");
         Self {
             shown,
             jobs,
             last: Mutex::new(None),
             due,
+            still,
         }
+    }
+
+    /// Passa a mandar miniaturas para `still` (a rota com a identidade de quem transmite): a
+    /// primeira com o próximo quadro que não for preto. Só com a tela já publicada, senão a
+    /// room-api recusa quem ainda não aparece transmitindo.
+    pub fn send_stills(&self, still: Still) {
+        *self.still.lock().unwrap() = Some(still);
+        *self.due.lock().unwrap() = Some(Instant::now());
     }
 
     /// Um quadro que acabou de ir para a transmissão. Vai para a thread da prévia quando a
@@ -176,7 +186,7 @@ fn upload(jpeg: Vec<u8>, still: &Still) {
 }
 
 /// A thread da prévia, até o `Mirror` ser solto.
-fn work(inbox: Receiver<Job>, still: Option<Still>, due: &Mutex<Option<Instant>>) {
+fn work(inbox: Receiver<Job>, still: &Mutex<Option<Still>>, due: &Mutex<Option<Instant>>) {
     for job in inbox {
         match job {
             Job::Preview(buffer, target) => {
@@ -190,7 +200,7 @@ fn work(inbox: Receiver<Job>, still: Option<Still>, due: &Mutex<Option<Instant>>
             }
             Job::Still(buffer) => {
                 let buffer = shrink(buffer, STILL);
-                let wait = match (dark(&buffer), &still) {
+                let wait = match (dark(&buffer), still.lock().unwrap().as_ref()) {
                     (false, Some(still)) => {
                         if let Some(jpeg) = jpeg(&buffer) {
                             upload(jpeg, still);

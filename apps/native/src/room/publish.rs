@@ -122,11 +122,7 @@ impl Engine {
             // Sem o modo screencast do WebRTC, que cai para 5 fps quando acha a tela parada.
             let video = NativeVideoSource::new(resolution, false);
             let id = self.published.next();
-            let still = self.still.clone().map(|still| Still {
-                url: format!("{}?identity={}", still.url, local.identity()),
-                ..still
-            });
-            let mirror = Arc::new(Mirror::new(self.mirror.clone(), still));
+            let mirror = Arc::new(Mirror::new(self.mirror.clone()));
             let capture = Capture::start(
                 share.source,
                 quality,
@@ -147,6 +143,12 @@ impl Engine {
                 self.state.send_modify(|snapshot| snapshot.sharing = None);
                 self.media_error("Não deu para transmitir a tela nesta sala.");
                 return;
+            }
+            if let Some(still) = self.still.clone() {
+                mirror.send_stills(Still {
+                    url: format!("{}?identity={}", still.url, local.identity()),
+                    ..still
+                });
             }
             let sound = match share.sound {
                 true => self.start_sound(&local, share.source, stopped).await,

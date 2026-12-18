@@ -1349,7 +1349,8 @@ async fn alone(checks: &mut Checks) -> Result<()> {
 
 /// `peep-eco gente CÓDIGO Nome...`: põe estas pessoas na sala com um tom no lugar do microfone,
 /// falando e calando em turnos, para conferir a janela. Cada uma assiste a tela de quem estiver
-/// transmitindo; digitar o nome dela (uma linha) desliga ou religa o assistir. Sai com Ctrl+C.
+/// transmitindo; digitar o nome dela (uma linha) desliga ou religa o assistir, e `tela Nome`
+/// liga ou desliga a transmissão da tela de teste dela (com a miniatura). Sai com Ctrl+C.
 async fn people(code: &str, names: &[String]) -> Result<()> {
     let mut sessions = Vec::new();
     for (turn, name) in names.iter().enumerate() {
@@ -1375,15 +1376,32 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
         }
     });
     let mut away = vec![false; names.len()];
+    let mut sharing = vec![false; names.len()];
     let mut watching: Vec<Option<(String, Watch)>> = names.iter().map(|_| None).collect();
     let mut beat = tokio::time::interval(Duration::from_millis(500));
     let mut round = 0usize;
     loop {
         tokio::select! {
             _ = beat.tick() => {}
-            Some(name) = typed.recv() => {
-                if let Some(turn) = names.iter().position(|n| *n == name) {
-                    away[turn] = !away[turn];
+            Some(line) = typed.recv() => {
+                let (screen, name) = match line.strip_prefix("tela ") {
+                    Some(name) => (true, name),
+                    None => (false, line.as_str()),
+                };
+                if let Some(turn) = names.iter().position(|n| n == name) {
+                    if !screen {
+                        away[turn] = !away[turn];
+                    } else if sharing[turn] {
+                        sharing[turn] = false;
+                        sessions[turn].stop_share();
+                    } else {
+                        sharing[turn] = true;
+                        sessions[turn].share(Share {
+                            source: Source::Test,
+                            quality: Quality { height: 720, fps: 30 },
+                            sound: false,
+                        });
+                    }
                 }
             }
         }
