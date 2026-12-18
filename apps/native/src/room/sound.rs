@@ -344,15 +344,21 @@ mod imp {
             })
             .map_err(|_| MISSING)?;
         let skip = [std::process::id()];
+        // Voltas seguidas em que o PipeWire não deixou ler ou ligar: sem ligação o som sai mudo.
+        let mut failures = 0;
         while !stop.load(Relaxed) {
             if !matches!(record.0.try_wait(), Ok(None)) {
                 return Err("o gravador do PipeWire parou");
             }
-            let dump = run("pw-dump", &[])
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_default();
-            for (out, input) in missing_links(&dump, &sink, &skip, recorder) {
-                run("pw-link", &[&out.to_string(), &input.to_string()]);
+            let dump: Option<serde_json::Value> =
+                run("pw-dump", &[]).and_then(|text| serde_json::from_str(&text).ok());
+            let mut ok = dump.is_some();
+            for (out, input) in missing_links(&dump.unwrap_or_default(), &sink, &skip, recorder) {
+                ok &= run("pw-link", &[&out.to_string(), &input.to_string()]).is_some();
+            }
+            failures = if ok { 0 } else { failures + 1 };
+            if failures >= 5 {
+                return Err("o PipeWire não responde");
             }
             // Dorme em passos curtos para sair logo ao soltar.
             for _ in 0..10 {

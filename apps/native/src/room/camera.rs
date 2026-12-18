@@ -2,8 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::prelude::{
@@ -22,7 +21,6 @@ pub(crate) type Preview = Arc<Mutex<Option<Arc<Slot>>>>;
 
 pub(crate) struct Camera {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Camera {
@@ -34,7 +32,7 @@ impl Camera {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let inner = stop.clone();
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("camera".into())
             .spawn(move || {
                 if let Err(why) = capture(&video, &preview, &inner) {
@@ -42,20 +40,15 @@ impl Camera {
                 }
             })
             .expect("thread da câmera");
-        Self {
-            stop,
-            thread: Some(thread),
-        }
+        Self { stop }
     }
 }
 
+// Sem esperar a thread: quem solta é o laço da sala, e um dispositivo travado em `frame()` não
+// pode travar a sala. Ela sai sozinha no próximo quadro e fecha a câmera.
 impl Drop for Camera {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
-        // `frame()` espera o próximo quadro: a thread sai em até um quadro.
-        if let Some(thread) = self.thread.take() {
-            thread.join().ok();
-        }
     }
 }
 
@@ -78,11 +71,21 @@ fn capture(
     })?;
     let start = Instant::now();
     let mut shown = 0u64;
+    // Quadros seguidos que não vieram ou não abriram: um engasgo passa, uma câmera muda não.
+    let mut failures = 0;
     while !stop.load(Relaxed) {
-        let buffer = camera.frame().map_err(|error| {
-            log::warn!("câmera: {error}");
-            "A câmera parou de responder."
-        })?;
+        if failures >= 30 {
+            return Err("A câmera parou de responder.");
+        }
+        let buffer = match camera.frame() {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                log::warn!("câmera: {error}");
+                failures += 1;
+                std::thread::sleep(Duration::from_millis(30));
+                continue;
+            }
+        };
         let rgba = match buffer.source_frame_format() {
             FrameFormat::MJPEG => {
                 image::load_from_memory_with_format(buffer.buffer(), image::ImageFormat::Jpeg)
@@ -93,8 +96,10 @@ fn capture(
         };
         // Um quadro corrompido no meio da transmissão só se perde.
         let Some(rgba) = rgba else {
+            failures += 1;
             continue;
         };
+        failures = 0;
         let (width, height) = rgba.dimensions();
         let mut full = I420Buffer::new(width, height);
         let (sy, su, sv) = full.strides();

@@ -238,8 +238,14 @@ impl Pace {
             };
         }
         self.count += 1;
-        let due = self.since + Duration::from_secs_f64(self.count as f64 / fps as f64);
-        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        let mut due = self.since + Duration::from_secs_f64(self.count as f64 / fps as f64);
+        let now = Instant::now();
+        // Depois de um engasgo, recomeça a conta: correr atrás do atraso soltaria uma rajada.
+        if now > due + Duration::from_secs_f64(2. / fps as f64) {
+            (self.since, self.count) = (now, 0);
+            due = now;
+        }
+        std::thread::sleep(due.saturating_duration_since(now));
     }
 }
 

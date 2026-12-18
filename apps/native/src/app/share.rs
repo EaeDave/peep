@@ -85,8 +85,9 @@ struct Shown {
 }
 
 pub(super) enum ShareEvent {
-    /// Compartilhar, com o nome do que foi escolhido (o seletor do sistema não diz).
-    Share(Share, Option<SharedString>),
+    /// Compartilhar, com o nome do que foi escolhido (o seletor do sistema não diz) e a escolha
+    /// do painel como a pessoa fez, antes de limitar pela fonte.
+    Share(Share, Option<SharedString>, ScreenChoice),
     Cancel,
 }
 
@@ -160,7 +161,7 @@ impl SharePanel {
             quality: clamp(self.choice.quality, size),
             sound: self.choice.sound,
         };
-        cx.emit(ShareEvent::Share(share, title));
+        cx.emit(ShareEvent::Share(share, title, self.choice));
     }
 }
 
@@ -364,7 +365,10 @@ impl Peep {
         let Some(room) = &self.room else {
             return;
         };
-        if let (Some(session), Some(snapshot)) = (&room.session, &room.snapshot) {
+        // Como o botão Câmera: só com a sala conectada.
+        if let (Some(session), Some(snapshot)) = (&room.session, &room.snapshot)
+            && snapshot.link == room::Link::Connected
+        {
             session.set_camera(!snapshot.camera);
         }
     }
@@ -381,11 +385,8 @@ impl Peep {
         }
         let panel = cx.new(|cx| SharePanel::new(self.config.screen_share, cx));
         let events = cx.subscribe_in(&panel, window, |this, panel, event, window, cx| {
-            if let ShareEvent::Share(share, title) = event {
-                this.config.screen_share = ScreenChoice {
-                    quality: share.quality,
-                    sound: share.sound,
-                };
+            if let ShareEvent::Share(share, title, choice) = event {
+                this.config.screen_share = *choice;
                 this.save_soon(cx);
                 if let Some(room) = &mut this.room {
                     room.share_title = title.clone();

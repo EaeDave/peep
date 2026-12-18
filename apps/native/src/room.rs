@@ -225,6 +225,8 @@ impl Session {
             engine.state.send_modify(|snapshot| {
                 snapshot.link = Link::Closed(reason);
                 snapshot.members.clear();
+                snapshot.sharing = None;
+                snapshot.camera = false;
             });
         });
         Self {

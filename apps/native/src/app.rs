@@ -550,9 +550,8 @@ impl Peep {
         let Some(room) = &self.room else {
             return;
         };
-        if let (Some(session), Some(snapshot)) = (&room.session, &room.snapshot)
-            && snapshot.camera
-        {
+        // Sempre: um pedido de ligar ainda na fila do motor não aparece no `Snapshot`.
+        if let Some(session) = &room.session {
             session.set_camera(false);
         }
     }
@@ -670,6 +669,8 @@ impl Peep {
             return;
         };
         let title = format!("Peep · {}", room.label);
+        // O aviso de mídia anterior, antes de `room.snapshot` virar o novo.
+        let before = room.snapshot.as_ref().and_then(|s| s.media_error.clone());
         for event in events(room.snapshot.as_ref(), &snapshot) {
             let (sound, body) = match event {
                 Event::Entered => (Sound::SelfJoin, None),
@@ -730,7 +731,6 @@ impl Peep {
         let Some(room) = &mut self.room else {
             return;
         };
-        let before = room.snapshot.as_ref().and_then(|s| s.media_error.clone());
         if let Some((_, why)) = snapshot
             .media_error
             .clone()
