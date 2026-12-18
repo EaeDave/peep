@@ -308,6 +308,9 @@ struct Active {
 }
 
 pub struct Peep {
+    /// Se há alguma câmera: sem nenhuma, o botão Câmera fica apagado em vez de falhar no clique.
+    /// Relida ao entrar numa sala e quando a janela volta ao foco (alguém pode ter ligado uma).
+    has_camera: bool,
     path: PathBuf,
     config: Config,
     /// `None` até a primeira resposta do servidor.
@@ -379,7 +382,9 @@ impl Peep {
             _code_events: code_events,
             _share: None,
             _updates: updates,
-            _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            // Relida ao entrar numa sala: até lá o botão nem aparece.
+            has_camera: true,
+            _activation: cx.observe_window_activation(window, Self::on_activation),
             thumbs: HashMap::new(),
         };
         if this.config.ready() {
@@ -429,7 +434,7 @@ impl Peep {
         if let Some(Ok(server)) = self.server.clone() {
             self.sync_thumbs(&server, cx);
         }
-        self._activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        self._activation = cx.observe_window_activation(window, Self::on_activation);
         let typed = self.code.read(cx).value();
         (self.code, self._code_events) = Self::code_input(window, cx);
         self.code
@@ -439,6 +444,14 @@ impl Peep {
         } else {
             window.focus(&self.focus, cx);
         }
+    }
+
+    fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Só numa sala, onde o botão aparece: listar abre cada dispositivo de vídeo.
+        if window.is_window_active() && self.room.is_some() {
+            self.has_camera = !crate::room::cameras().is_empty();
+        }
+        cx.notify();
     }
 
     /// Fechar o app numa sala é sair dela.
@@ -546,6 +559,7 @@ impl Peep {
 
     /// Entra na sala `code`, saindo da que estiver aberta.
     fn enter(&mut self, code: String, cx: &mut Context<Self>) {
+        self.has_camera = !crate::room::cameras().is_empty();
         // A atualização em curso reabre o app quando termina: derrubaria a sala.
         let updating = matches!(
             crate::update::current(),
