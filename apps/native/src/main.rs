@@ -9,8 +9,8 @@ mod connect;
 mod theme;
 
 use gpui_kit::{
-    App, AppContext as _, Bounds, KeyBinding, TaskExt as _, TitlebarOptions, WindowBounds,
-    WindowOptions, px, size,
+    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
 };
 
 struct Stderr;
@@ -68,10 +68,17 @@ fn main() {
                 inactive_frame_interval: None,
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            let window = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| app::Peep::new(config::Config::path(), window, cx))
+            });
+            // Sem janela não há como usar nem fechar o app: melhor cair com o motivo.
+            cx.spawn(async move |_| {
+                if let Err(error) = window.await {
+                    eprintln!("erro ao abrir a janela: {error:#}");
+                    std::process::exit(1);
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
             cx.activate(true);
         });
 }

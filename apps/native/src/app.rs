@@ -196,17 +196,17 @@ impl Peep {
                 .children(server.rooms.iter().map(|room| room_block(room, rail, cx)))
                 .into_any_element(),
         };
-        let header = h_flex()
-            .id("servidor")
+        // Botão de verdade: entra no Tab e abre com Enter.
+        let server = Button::new("servidor")
+            .ghost()
+            .size_full()
+            .rounded_none()
+            .on_click(cx.listener(|this, _, window, cx| this.open_connect(window, cx)));
+        let header = div()
             .h(BAR)
             .flex_shrink_0()
-            .px_4()
-            .gap_2()
             .border_b_1()
-            .border_color(theme.sidebar_border)
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(theme::HOVER)))
-            .on_click(cx.listener(|this, _, window, cx| this.open_connect(window, cx)));
+            .border_color(theme.sidebar_border);
         let user = h_flex()
             .h(px(52.))
             .flex_shrink_0()
@@ -220,20 +220,19 @@ impl Peep {
             .h_full()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(if rail {
-                header.justify_center().px_0().child(avatar(&name, px(30.)))
+            .child(header.child(if rail {
+                server.child(avatar(&name, px(30.)))
             } else {
-                header
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_size(px(15.))
-                            .font_semibold()
-                            .child(name),
-                    )
-                    .child(Icon::new(IconName::ChevronDown).small().text_color(muted))
-            })
+                server.px_4().dropdown_caret(true).child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_left()
+                        .text_size(px(15.))
+                        .font_semibold()
+                        .child(name),
+                )
+            }))
             .child(
                 v_flex()
                     .id("salas")

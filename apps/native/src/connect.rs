@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::api;
-use crate::config::{Config, normalize_url};
+use crate::config::{Config, normalize_url, sends_key_in_clear};
 use crate::theme;
 
 pub enum ConnectEvent {
@@ -82,8 +82,15 @@ impl Connect {
         config.api_url = normalize_url(&self.address.read(cx).value());
         config.invite_secret = self.key.read(cx).value().trim().to_string();
         config.name = self.name.read(cx).value().trim().to_string();
-        if !config.ready() {
-            self.error = Some("Preencha os três campos");
+        let refused = if !config.ready() {
+            Some("Preencha os três campos")
+        } else if sends_key_in_clear(&config.api_url) {
+            Some("Sem https, só servidor nesta máquina")
+        } else {
+            None
+        };
+        if refused.is_some() {
+            self.error = refused;
             cx.notify();
             return;
         }

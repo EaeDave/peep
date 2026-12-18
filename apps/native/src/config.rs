@@ -24,6 +24,7 @@ impl Config {
         let dir = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
         #[cfg(not(windows))]
         let dir = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|dir| !dir.is_empty()) // vazia vale como ausente
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".config"));
         dir.join("peep").join("config.json")
@@ -77,9 +78,33 @@ pub fn normalize_url(typed: &str) -> String {
     }
 }
 
+/// A chave do servidor vai em toda requisição: sem TLS, só para servidor na própria máquina.
+pub fn sends_key_in_clear(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?']).next().unwrap_or_default();
+    let host = match host.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|digit| digit.is_ascii_digit()) => host,
+        _ => host,
+    };
+    !matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_http_is_only_for_this_machine() {
+        assert!(!sends_key_in_clear("https://peep.exemplo.com"));
+        assert!(!sends_key_in_clear("http://127.0.0.1:8080"));
+        assert!(!sends_key_in_clear("http://localhost"));
+        assert!(!sends_key_in_clear("http://[::1]:8080/"));
+        assert!(sends_key_in_clear("http://peep.exemplo.com"));
+        assert!(sends_key_in_clear("http://192.168.0.10:8080"));
+        assert!(sends_key_in_clear("http://localhost.exemplo.com"));
+    }
 
     #[test]
     fn address_gets_https_unless_a_protocol_was_typed() {
