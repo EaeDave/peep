@@ -494,9 +494,9 @@ impl Peep {
                             .max_w(px(880.))
                             .pl(px(52.))
                             .pr(px(68.))
-                            .pt(px(40.))
+                            .pt(px(32.))
                             .pb_8()
-                            .gap(px(36.))
+                            .gap(px(28.))
                             .child(
                                 h_flex()
                                     .justify_between()
@@ -572,7 +572,7 @@ impl Peep {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_noise(value, cx)))
         };
         v_flex()
-            .gap(px(36.))
+            .gap(px(28.))
             .child(
                 h_flex()
                     .gap(px(40.))
@@ -640,6 +640,7 @@ impl Peep {
         let preview = settings.preview.as_ref();
         let image = own.or_else(|| preview.and_then(|preview| preview.frames.image()));
         let failed = preview.and_then(|preview| preview.camera.failed());
+        let radius = theme.radius_lg;
         let caption = match (&failed, none) {
             (Some(why), _) => SharedString::from(why.clone()),
             (None, true) => "Nenhuma câmera encontrada".into(),
@@ -664,7 +665,7 @@ impl Peep {
                         .h(px(236.))
                         .relative()
                         .overflow_hidden()
-                        .rounded(theme.radius_lg)
+                        .rounded(radius)
                         .bg(rgb(theme::SURFACE))
                         .flex()
                         .items_center()
@@ -677,6 +678,7 @@ impl Peep {
                                     .absolute()
                                     .inset_0()
                                     .size_full()
+                                    .rounded(radius)
                                     .object_fit(ObjectFit::Cover),
                             ),
                             None => frame.child(caption),

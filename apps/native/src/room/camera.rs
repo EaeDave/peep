@@ -27,7 +27,8 @@ pub(crate) type Preview = Arc<Mutex<Option<Arc<Slot>>>>;
 /// lista com `PEEP_CAMERA_TESTE=1`, para conferir a prévia e a troca sem acender câmera nenhuma.
 const TEST: &str = "teste";
 
-/// Qual câmera abrir, pelo id que `cameras` devolve. `None` é a primeira do sistema.
+/// Qual câmera abrir, pelo id que `cameras` devolve. `None` (lista vazia) tenta a primeira do
+/// sistema mesmo assim.
 enum Lens {
     Device(CameraIndex),
     Test,
@@ -46,9 +47,22 @@ impl Lens {
     }
 }
 
+/// A câmera que vale para `id`: ela, se está na lista; senão (nada escolhido, ou a escolhida
+/// sumiu) a primeira da lista, que é a que a janela mostra escolhida.
+fn chosen(id: Option<&str>) -> Option<String> {
+    // A de teste vale sempre: nunca cai numa câmera de verdade.
+    if id == Some(TEST) {
+        return Some(TEST.to_owned());
+    }
+    let list = cameras();
+    match list.iter().find(|camera| Some(camera.id.as_str()) == id) {
+        Some(camera) => Some(camera.id.clone()),
+        None => list.into_iter().next().map(|camera| camera.id),
+    }
+}
+
 /// As câmeras do sistema para escolher. Só lista: nenhuma é aberta (no Linux, os nomes vêm de
 /// `/dev` e `/sys`).
-#[allow(dead_code)] // só a janela usa
 pub fn cameras() -> Vec<Choice> {
     let mut found: Vec<Choice> = nokhwa::query(ApiBackend::Auto)
         .unwrap_or_else(|error| {
@@ -74,7 +88,6 @@ pub fn cameras() -> Vec<Choice> {
 /// No Linux cada webcam tem um segundo nó só de metadados, que não dá imagem: o de captura é o
 /// de índice 0 no `/sys`.
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // só a janela usa
 fn captures(index: &CameraIndex) -> bool {
     let Ok(number) = index.as_index() else {
         return true;
@@ -84,7 +97,6 @@ fn captures(index: &CameraIndex) -> bool {
 }
 
 #[cfg(not(target_os = "linux"))]
-#[allow(dead_code)] // só a janela usa
 fn captures(_: &CameraIndex) -> bool {
     true
 }
@@ -94,16 +106,16 @@ pub(crate) struct Camera {
 }
 
 impl Camera {
-    /// Abre a câmera `id` (`None` é a primeira do sistema). Cada quadro vai para `video`, se
-    /// houver, e para a prévia, quando ela mostra. `failed` é chamado (na thread da câmera)
-    /// quando ela não abre ou para sozinha.
+    /// Abre a câmera `id`; fora da lista (nada escolhido, ou ela sumiu), a primeira. Cada quadro
+    /// vai para `video`, se houver, e para a prévia, quando ela mostra. `failed` é chamado (na
+    /// thread da câmera) quando ela não abre ou para sozinha.
     pub fn start(
         id: Option<&str>,
         video: Option<NativeVideoSource>,
         preview: Preview,
         failed: impl FnOnce(String) + Send + 'static,
     ) -> Self {
-        let lens = Lens::of(id);
+        let lens = Lens::of(chosen(id).as_deref());
         let stop = Arc::new(AtomicBool::new(false));
         let inner = stop.clone();
         std::thread::Builder::new()

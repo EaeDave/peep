@@ -986,9 +986,10 @@ impl Render for Peep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_videos(window, cx);
         // O campo do Início e o botão Assistir somem ao entrar na sala e levam o foco junto: sem
-        // foco, F e Esc não chegam à sala.
+        // foco, F e Esc não chegam à sala. As Configurações têm o foco delas.
         if self.room.is_some()
             && self.connect.is_none()
+            && self.settings.is_none()
             && !window.has_active_dialog(cx)
             && !self.focus.contains_focused(window, cx)
         {

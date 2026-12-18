@@ -84,7 +84,7 @@ pub struct Options {
     pub output: Option<String>,
     /// Supressão de ruído "Leve" no microfone.
     pub denoise: bool,
-    /// A câmera, pelo id que `cameras` devolve; `None` é a primeira do sistema.
+    /// A câmera, pelo id que `cameras` devolve; `None`, ou uma que sumiu, é a primeira da lista.
     pub camera: Option<String>,
     /// Volumes salvos, pelo nome da pessoa: valem desde o primeiro som de quem entra, antes de a
     /// janela ter a chance de mandar `set_volume`.
