@@ -69,6 +69,8 @@ func Issue(apiKey, apiSecret, room, name string) (string, error) {
 			CanPublish:        &yes,
 			CanSubscribe:      &yes,
 			CanPublishSources: []string{"camera", "microphone", "screen_share", "screen_share_audio"},
+			// The app tells the room whose screen it watches in the "assistindo" attribute.
+			CanUpdateOwnMetadata: &yes,
 		}).
 		ToJWT()
 }

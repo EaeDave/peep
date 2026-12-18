@@ -49,7 +49,7 @@ func TestIssue(t *testing.T) {
 		t.Errorf("identity %q", v.Identity())
 	}
 	g := c.Video
-	if c.Name != "Rafa" || !g.RoomJoin || g.Room != "KJ7-29F" || !*g.CanPublish || !*g.CanSubscribe {
+	if c.Name != "Rafa" || !g.RoomJoin || g.Room != "KJ7-29F" || !*g.CanPublish || !*g.CanSubscribe || !*g.CanUpdateOwnMetadata {
 		t.Errorf("grants %+v name %q", g, c.Name)
 	}
 	if !slices.Equal(g.CanPublishSources, []string{"camera", "microphone", "screen_share", "screen_share_audio"}) {
