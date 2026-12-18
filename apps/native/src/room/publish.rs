@@ -299,8 +299,13 @@ impl Engine {
 
     async fn stop_camera(&mut self, room: &Room) {
         self.state.send_modify(|snapshot| snapshot.camera = false);
-        if let Some(camera) = self.published.camera.take() {
-            unpublish(&room.local_participant(), camera.track.sid()).await;
+        if let Some(CameraShare {
+            track, _capture, ..
+        }) = self.published.camera.take()
+        {
+            // A câmera para antes: a prévia das Configurações pode querer o dispositivo já.
+            drop(_capture);
+            unpublish(&room.local_participant(), track.sid()).await;
         }
     }
 

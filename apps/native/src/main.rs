@@ -112,6 +112,7 @@ fn main() {
                 if let Some(peep) = cx.global::<Shell>().peep.clone() {
                     peep.update(cx, |peep, _| {
                         peep.drop_videos();
+                        peep.drop_settings();
                         // Ninguém vê a própria imagem pela bandeja: a câmera não fica ligada.
                         peep.camera_off();
                     });

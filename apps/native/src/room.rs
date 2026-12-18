@@ -446,9 +446,11 @@ const LOST: &str = "A conexão com a sala caiu.";
 const REFUSED: &str = "O servidor recusou a entrada na sala.";
 
 #[derive(Clone, Copy)]
+/// Qual dispositivo parou, com a geração dele: o aviso atrasado de um que já foi trocado não
+/// fecha o novo.
 enum Fault {
-    Mic,
-    Output,
+    Mic(u64),
+    Output(u64),
 }
 
 /// Lê o áudio de uma trilha e põe na mistura, até ser solto.
@@ -500,6 +502,10 @@ struct Engine {
     live: bool,
     microphone: Option<cpal::Stream>,
     speaker: Option<Box<dyn Send>>,
+    /// Quantas vezes o microfone e a saída abriram: cada um avisa com o número dele.
+    generations: (u64, u64),
+    /// O microfone não foi publicado nesta sala.
+    unpublished: bool,
     /// A câmera escolhida, aberta quando a pessoa liga.
     camera: Option<String>,
 }
@@ -537,6 +543,8 @@ impl Engine {
             live: false,
             microphone: None,
             speaker: None,
+            generations: (0, 0),
+            unpublished: false,
         };
         engine.sync_mic();
         engine
@@ -552,10 +560,16 @@ impl Engine {
     /// Abre o microfone escolhido, fechando antes o que estava aberto. O tom não abre nada.
     fn open_mic(&mut self) {
         self.microphone = None;
+        // Sem a trilha na sala, um microfone novo não muda nada: a falha segue na tela.
+        if self.unpublished {
+            return;
+        }
         let MicSource::Device(id) = &self.mic else {
             return;
         };
-        match device::capture(id.as_deref(), self.audio.clone(), self.alarm(Fault::Mic)) {
+        self.generations.0 += 1;
+        let lost = self.alarm(Fault::Mic(self.generations.0));
+        match device::capture(id.as_deref(), self.audio.clone(), lost) {
             Ok(stream) => {
                 self.microphone = Some(stream);
                 self.state.send_modify(|snapshot| snapshot.mic_error = None);
@@ -570,7 +584,8 @@ impl Engine {
         self.speaker = None;
         let audio = self.audio.clone();
         let render: Render = Box::new(move |out, delay| audio.render(out, delay));
-        let lost = self.alarm(Fault::Output);
+        self.generations.1 += 1;
+        let lost = self.alarm(Fault::Output(self.generations.1));
         let opened = (self.play)(self.output.as_deref(), render, lost);
         self.state
             .send_modify(|snapshot| snapshot.output_error = opened.as_ref().err().cloned());
@@ -796,6 +811,7 @@ impl Engine {
         };
         if let Err(error) = published {
             log::warn!("publicação do microfone: {error}");
+            self.unpublished = true;
             self.microphone = None;
             self.mic_failed("Não deu para publicar o microfone nesta sala.");
         }
@@ -874,16 +890,18 @@ impl Engine {
                     Some(_) => {}
                 },
                 Some(fault) = lost.recv() => match fault {
-                    Fault::Mic => {
+                    Fault::Mic(generation) if generation == self.generations.0 => {
                         self.microphone = None;
                         self.mic_failed("O microfone parou de responder.");
                     }
-                    Fault::Output => {
+                    Fault::Output(generation) if generation == self.generations.1 => {
                         self.speaker = None;
                         self.state.send_modify(|snapshot| {
                             snapshot.output_error = Some("A saída de som parou de responder.".to_owned())
                         });
                     }
+                    // De um dispositivo que já foi trocado.
+                    Fault::Mic(_) | Fault::Output(_) => {}
                 },
                 _ = tick.tick() => {
                     // Parado, não refaz a lista à toa: só depois de um evento, ou enquanto algum

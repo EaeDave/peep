@@ -456,7 +456,7 @@ impl Peep {
             .disabled(!ready)
             .selected(camera)
             .tooltip("Câmera (Ctrl+Shift+C)")
-            .on_click(cx.listener(|this, _, _, _| this.toggle_camera()));
+            .on_click(cx.listener(|this, _, window, _| this.toggle_camera(window)));
         v_flex()
             .flex_shrink_0()
             .border_t_1()

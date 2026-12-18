@@ -1,7 +1,7 @@
 //! Configurações: página por cima da janela, com voz e vídeo, notificações, servidores e atalhos.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -139,6 +139,11 @@ pub struct Settings {
     /// A câmera escolhida aberta para a prévia: com Voz e vídeo na tela e a câmera desligada na
     /// sala (ligada, a prévia é o meu próprio vídeo).
     preview: Option<Preview>,
+    /// A câmera da sala foi pedida agora há pouco e o `Snapshot` ainda não mostra: a prévia não
+    /// reabre até lá, para não disputar o dispositivo com ela.
+    held: Option<Instant>,
+    /// A câmera da sala estava ligada no último passo.
+    room_camera: bool,
     address: Entity<InputState>,
     key: Entity<InputState>,
     error: Option<&'static str>,
@@ -254,6 +259,8 @@ impl Peep {
             output,
             camera,
             preview: None,
+            held: None,
+            room_camera: false,
             address,
             key,
             error: None,
@@ -283,10 +290,30 @@ impl Peep {
     /// redesenhada.
     fn sync_test(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let in_room = self.room.is_some();
-        let camera_on = self.my_camera().is_some();
+        let room_camera = self
+            .room
+            .as_ref()
+            .and_then(|room| room.snapshot.as_ref())
+            .is_some_and(|snapshot| snapshot.camera);
         let Some(settings) = &mut self.settings else {
             return false;
         };
+        if room_camera {
+            settings.held = None;
+        }
+        let held = settings.held.is_some_and(|until| Instant::now() < until);
+        let camera_on = room_camera || held;
+        // A câmera da sala acabou de soltar o dispositivo: a prévia que falhou por ele tenta de
+        // novo.
+        let released = settings.room_camera && !room_camera;
+        settings.room_camera = room_camera;
+        if released
+            && let Some(old) = settings
+                .preview
+                .take_if(|preview| preview.camera.failed().is_some())
+        {
+            old.frames.release(window);
+        }
         let voice = settings.section == Section::Voice;
         if !voice || in_room {
             settings.test = None;
@@ -307,6 +334,22 @@ impl Peep {
             settings.preview = wanted.map(|id| preview(id, cx));
         }
         voice
+    }
+
+    /// Solta a prévia antes de a câmera da sala ligar: as duas não abrem o mesmo dispositivo.
+    pub(super) fn hold_preview(&mut self, window: &mut Window) {
+        if let Some(settings) = &mut self.settings {
+            settings.held = Some(Instant::now() + Duration::from_secs(2));
+            if let Some(old) = settings.preview.take() {
+                old.frames.release(window);
+            }
+        }
+    }
+
+    /// As Configurações fecham junto com a janela (na bandeja): o teste do microfone e a prévia
+    /// da câmera não ficam abertos sem ninguém ver. As texturas foram com a janela.
+    pub fn drop_settings(&mut self) {
+        self.settings = None;
     }
 
     /// Passa à prévia o quadro mais novo, antes de desenhar.

@@ -194,6 +194,10 @@ impl Config {
     /// Guarda um servidor com o nome que ele deu a si mesmo (vazio mantém o que havia). O mesmo
     /// endereço não entra duas vezes: fica a chave nova.
     pub fn add_server(&mut self, api_url: String, invite_secret: String, name: &str) {
+        // O atual com chave nova: a que vale para as consultas troca junto.
+        if same(&api_url, &self.api_url) {
+            self.invite_secret = invite_secret.clone();
+        }
         let saved = match self.servers.iter().position(|s| same(&s.api_url, &api_url)) {
             Some(index) => &mut self.servers[index],
             None => {
@@ -453,6 +457,8 @@ mod tests {
         // O mesmo endereço, digitado de outro jeito: atualiza a chave em vez de repetir.
         config.add_server("HTTPS://A.B/".into(), "3".into(), "Turma");
         assert_eq!(config.servers[0].label(), "Turma");
+        // O atual com chave nova: a que vale para as consultas troca junto.
+        assert_eq!(config.invite_secret, "3");
         config.add_server("a.b".into(), "3".into(), "");
         assert_eq!(
             config.servers[0].label(),

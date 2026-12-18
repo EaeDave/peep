@@ -121,12 +121,36 @@ impl Camera {
         std::thread::Builder::new()
             .name("camera".into())
             .spawn(move || {
+                #[cfg(windows)]
+                let _com = Apartment::enter();
                 if let Err(why) = capture(lens, video.as_ref(), &preview, &inner) {
                     failed(why.to_owned());
                 }
             })
             .expect("thread da câmera");
         Self { stop }
+    }
+}
+
+/// O Media Foundation, que lê a câmera no Windows, só roda numa thread com COM iniciado.
+#[cfg(windows)]
+struct Apartment(bool);
+
+#[cfg(windows)]
+impl Apartment {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        // `S_FALSE` (já iniciado nesta thread) também pede o `CoUninitialize`.
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
     }
 }
 
@@ -192,7 +216,7 @@ fn capture(
                 Ok(Some(pattern(start)))
             })
         }
-        Lens::Device(index) => device(index)?,
+        Lens::Device(index) => device(index, stop)?,
     };
     let mut shown = 0u64;
     while !stop.load(Relaxed) {
@@ -257,19 +281,24 @@ fn pattern(start: Instant) -> I420Buffer {
 }
 
 /// Abre a câmera de verdade e devolve como ler os quadros dela.
-fn device(index: CameraIndex) -> Result<Next<'static>, &'static str> {
-    const CLOSED: &str = "Não deu para abrir a câmera.";
-    // 720p a 30 fps em MJPEG, ou o mais perto disso: em YUYV quase toda webcam USB cai para 10 fps.
-    let wanted = CameraFormat::new_from(1280, 720, FrameFormat::MJPEG, 30);
-    let format = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
-    let mut camera = nokhwa::Camera::new(index, format).map_err(|error| {
-        log::warn!("câmera: {error}");
-        CLOSED
-    })?;
-    camera.open_stream().map_err(|error| {
-        log::warn!("câmera: {error}");
-        CLOSED
-    })?;
+fn device(index: CameraIndex, stop: &AtomicBool) -> Result<Next<'static>, &'static str> {
+    // A câmera que acabou de soltar o dispositivo (a da sala ou a prévia) fecha na thread dela,
+    // até um quadro depois: tenta por um segundo antes de desistir.
+    let mut tries = 0;
+    let mut camera = loop {
+        match open(index.clone()) {
+            Ok(camera) => break camera,
+            Err(error) if tries < 10 && !stop.load(Relaxed) => {
+                log::debug!("câmera: {error}");
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => {
+                log::warn!("câmera: {error}");
+                return Err("Não deu para abrir a câmera.");
+            }
+        }
+    };
     // Quadros seguidos que não vieram ou não abriram: um engasgo passa, uma câmera muda não.
     let mut failures = 0;
     Ok(Box::new(move || {
@@ -318,6 +347,15 @@ fn device(index: CameraIndex) -> Result<Next<'static>, &'static str> {
         );
         Ok(Some(full))
     }))
+}
+
+fn open(index: CameraIndex) -> Result<nokhwa::Camera, nokhwa::NokhwaError> {
+    // 720p a 30 fps em MJPEG, ou o mais perto disso: em YUYV quase toda webcam USB cai para 10 fps.
+    let wanted = CameraFormat::new_from(1280, 720, FrameFormat::MJPEG, 30);
+    let format = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
+    let mut camera = nokhwa::Camera::new(index, format)?;
+    camera.open_stream()?;
+    Ok(camera)
 }
 
 #[cfg(test)]

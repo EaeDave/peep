@@ -305,15 +305,12 @@ pub struct Choice {
     pub name: String,
 }
 
-/// Os microfones (`input`) ou as saídas de som, sem o padrão do sistema, que a janela mostra à
-/// parte. Só lista: nenhum dispositivo é aberto.
+/// Os microfones (`input`) ou as saídas de som. Só lista: nenhum dispositivo é aberto. Fica de
+/// fora só o pseudo-dispositivo `default` do ALSA, que a janela já mostra como "Padrão do
+/// sistema"; um dispositivo de verdade fica na lista mesmo sendo o padrão, para quem o escolheu
+/// continuar vendo a escolha.
 pub fn devices(input: bool) -> Vec<Choice> {
     let host = cpal::default_host();
-    let default = match input {
-        true => host.default_input_device(),
-        false => host.default_output_device(),
-    }
-    .and_then(|device| device.id().ok());
     let Ok(devices) = host.devices() else {
         return Vec::new();
     };
@@ -326,8 +323,7 @@ pub fn devices(input: bool) -> Vec<Choice> {
             let id = device.id().ok()?;
             let about = device.description().ok()?;
             let detail = about.extended().nth(1).map(str::to_owned);
-            (Some(&id) != default.as_ref())
-                .then(|| (id.to_string(), about.name().to_owned(), detail))
+            (id.id() != "default").then(|| (id.to_string(), about.name().to_owned(), detail))
         })
         .collect();
     named(found)

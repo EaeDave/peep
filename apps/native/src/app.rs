@@ -1051,7 +1051,7 @@ impl Render for Peep {
             .on_action(
                 cx.listener(|this, _: &ToggleScreen, window, cx| this.toggle_screen(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleCamera, _, _| this.toggle_camera()))
+            .on_action(cx.listener(|this, _: &ToggleCamera, window, _| this.toggle_camera(window)))
             .size_full()
             .flex()
             .bg(background)
