@@ -73,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /admin/login", s.adminLogin)
 		mux.Handle("GET /admin/rooms", s.adminAuth(s.adminRooms))
 		mux.Handle("POST /admin/rooms", s.adminAuth(s.adminCreateFixed))
+		mux.Handle("PATCH /admin/rooms/{code}", s.adminAuth(s.adminRenameFixed))
 		mux.Handle("DELETE /admin/rooms/{code}", s.adminAuth(s.adminDeleteFixed))
 		mux.Handle("POST /admin/rooms/{code}/close", s.adminAuth(s.adminClose))
 		mux.Handle("POST /admin/rooms/{code}/kick", s.adminAuth(s.adminKick))
@@ -279,7 +280,7 @@ func (s *Server) cors(h http.Handler) http.Handler {
 				if o == a {
 					w.Header().Set("Access-Control-Allow-Origin", o)
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 					w.Header().Set("Access-Control-Max-Age", "600")
 					w.Header().Add("Vary", "Origin")
 					break

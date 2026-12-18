@@ -33,7 +33,7 @@ services:
     build:
       context: ../apps/web
       args:
-        VITE_API_URL: "${PUBLIC_API_URL:?}"
+        PEEP_API_URL: "${PUBLIC_API_URL:?}"
     restart: unless-stopped
     expose:
       - "8080"

@@ -196,6 +196,37 @@ func TestFixedRoomLifecycle(t *testing.T) {
 		t.Fatalf("closed fixed room left the list: %v", got)
 	}
 
+	// Rename: new name under the same rules, same code; only fixed rooms have one.
+	other := request(h, "POST", "/admin/rooms", admin, `{"name":"Jogos"}`)
+	var jogos struct{ Code string }
+	json.Unmarshal(other.Body.Bytes(), &jogos)
+	if w := request(h, "PATCH", "/admin/rooms/"+room.Code, "inv", `{"name":"Papo"}`); w.Code != http.StatusUnauthorized {
+		t.Errorf("rename without admin: %d", w.Code)
+	}
+	w = request(h, "PATCH", "/admin/rooms/"+room.Code, admin, `{"name":" Papo "}`)
+	var renamed struct{ Code, Name string }
+	json.Unmarshal(w.Body.Bytes(), &renamed)
+	if w.Code != http.StatusOK || renamed.Name != "Papo" || renamed.Code != room.Code {
+		t.Fatalf("rename: %d %s", w.Code, w.Body)
+	}
+	if got := store.Fixed(); got[0].Name != "Papo" || got[0].Code != room.Code {
+		t.Errorf("rename not stored: %+v", got)
+	}
+	if w := request(h, "PATCH", "/admin/rooms/"+room.Code, admin, `{"name":"JOGOS"}`); w.Code != http.StatusConflict {
+		t.Errorf("rename to a taken name: %d", w.Code)
+	}
+	if w := request(h, "PATCH", "/admin/rooms/"+room.Code, admin, `{"name":""}`); w.Code != http.StatusBadRequest {
+		t.Errorf("rename to a blank name: %d", w.Code)
+	}
+	temp, _ := store.Create(time.Now())
+	if w := request(h, "PATCH", "/admin/rooms/"+temp, admin, `{"name":"Outra"}`); w.Code != http.StatusNotFound {
+		t.Errorf("rename of a temporary room: %d", w.Code)
+	}
+	store.Delete(temp)
+	if ok, err := store.RemoveFixed(jogos.Code); !ok || err != nil {
+		t.Fatalf("remove second room: %v %v", ok, err)
+	}
+
 	// Delete: same, and the room is gone for good.
 	post()
 	if w := request(h, "DELETE", "/admin/rooms/"+room.Code, admin, ""); w.Code != http.StatusNoContent {

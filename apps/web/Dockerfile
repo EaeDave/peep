@@ -1,12 +1,12 @@
-FROM --platform=$BUILDPLATFORM node:24-alpine AS build
+FROM --platform=$BUILDPLATFORM oven/bun:1 AS build
 WORKDIR /src
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 COPY . .
-# Public, non-secret: the room-api base URL baked into the static build.
-ARG VITE_API_URL
-ENV VITE_API_URL=$VITE_API_URL
-RUN npm run build
+# Public, non-secret: the API base URL baked into the static build.
+ARG PEEP_API_URL
+ENV PEEP_API_URL=$PEEP_API_URL
+RUN bun run build
 
 FROM caddy:2-alpine
 COPY Caddyfile /etc/caddy/Caddyfile

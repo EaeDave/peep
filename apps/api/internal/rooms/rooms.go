@@ -148,13 +148,22 @@ func (s *Store) saveFixed(list []Fixed) error {
 	return os.Rename(f.Name(), filepath.Join(s.dir, fixedFile))
 }
 
-// AddFixed creates and persists a fixed room. The name is trimmed and must be
-// 1-32 characters, unique ignoring case.
-func (s *Store) AddFixed(name string, now time.Time) (Fixed, error) {
+// fixedName trims name and checks the rules: 1-32 characters, no control ones.
+func fixedName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	n := utf8.RuneCountInString(name)
 	if n < 1 || n > 32 || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return Fixed{}, ErrBadName
+		return "", ErrBadName
+	}
+	return name, nil
+}
+
+// AddFixed creates and persists a fixed room. The name is trimmed and must be
+// 1-32 characters, unique ignoring case.
+func (s *Store) AddFixed(name string, now time.Time) (Fixed, error) {
+	name, err := fixedName(name)
+	if err != nil {
+		return Fixed{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -170,6 +179,33 @@ func (s *Store) AddFixed(name string, now time.Time) (Fixed, error) {
 	}
 	s.fixed = next
 	return f, nil
+}
+
+// RenameFixed changes and persists a fixed room's name under AddFixed's rules;
+// false when code is not one. The room may keep its own name in another case.
+func (s *Store) RenameFixed(code, name string) (Fixed, bool, error) {
+	name, err := fixedName(name)
+	if err != nil {
+		return Fixed{}, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.fixedIndex(code)
+	if i < 0 {
+		return Fixed{}, false, nil
+	}
+	for j, f := range s.fixed {
+		if j != i && strings.EqualFold(f.Name, name) {
+			return Fixed{}, false, ErrNameTaken
+		}
+	}
+	next := slices.Clone(s.fixed)
+	next[i].Name = name
+	if err := s.saveFixed(next); err != nil {
+		return Fixed{}, false, err
+	}
+	s.fixed = next
+	return next[i], true, nil
 }
 
 // RemoveFixed deletes a fixed room for good; false when code is not one.

@@ -196,6 +196,37 @@ func (s *Server) adminCreateFixed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"code": f.Code, "name": f.Name})
 }
 
+// adminRenameFixed changes a fixed room's name; its code and its call stay.
+func (s *Server) adminRenameFixed(w http.ResponseWriter, r *http.Request) {
+	code, ok := adminCode(w, r)
+	if !ok {
+		return
+	}
+	var b nameBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&b); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	f, found, err := s.store.RenameFixed(code, b.Name)
+	switch {
+	case errors.Is(err, rooms.ErrBadName):
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, rooms.ErrNameTaken):
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		slog.Error("admin: save fixed rooms", "err", err)
+		writeErr(w, http.StatusInternalServerError, "could not save room")
+		return
+	case !found:
+		writeErr(w, http.StatusNotFound, "room not found")
+		return
+	}
+	slog.Info("admin renamed fixed room", "code", f.Code, "name", f.Name, "ip", clientIP(r))
+	writeJSON(w, http.StatusOK, map[string]string{"code": f.Code, "name": f.Name})
+}
+
 // adminDeleteFixed removes a fixed room for good, then closes it like any other.
 func (s *Server) adminDeleteFixed(w http.ResponseWriter, r *http.Request) {
 	code, ok := adminCode(w, r)

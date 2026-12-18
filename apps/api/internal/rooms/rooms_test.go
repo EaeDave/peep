@@ -105,6 +105,25 @@ func TestFixedRooms(t *testing.T) {
 	if got := s.Fixed(); len(got) != 3 || got[0].Code != geral.Code || got[0].Name != "Geral" || got[1].Code != jogos.Code {
 		t.Fatalf("reloaded: %+v", got)
 	}
+	// Rename: same rules as a new name, and the room keeps its code and place.
+	if f, ok, err := s.RenameFixed(geral.Code, " gERAL 2 "); !ok || err != nil || f.Name != "gERAL 2" || f.Code != geral.Code {
+		t.Fatalf("rename: %+v %v %v", f, ok, err)
+	}
+	if _, ok, err := s.RenameFixed(geral.Code, "geral 2"); !ok || err != nil {
+		t.Errorf("rename to own name in another case: %v %v", ok, err)
+	}
+	if _, _, err := s.RenameFixed(geral.Code, "jogos"); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("rename to a taken name: %v", err)
+	}
+	if _, _, err := s.RenameFixed(geral.Code, " "); !errors.Is(err, ErrBadName) {
+		t.Errorf("rename to a blank name: %v", err)
+	}
+	if _, ok, err := s.RenameFixed("ZZZ-ZZZ", "Outra"); ok || err != nil {
+		t.Errorf("rename of an unknown room: %v %v", ok, err)
+	}
+	if got := newStore(t, dir).Fixed(); len(got) != 3 || got[0].Code != geral.Code || got[0].Name != "geral 2" {
+		t.Fatalf("rename not persisted: %+v", got)
+	}
 	if ok, err := s.RemoveFixed(geral.Code); !ok || err != nil {
 		t.Fatalf("remove: %v %v", ok, err)
 	}
