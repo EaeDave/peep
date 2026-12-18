@@ -297,7 +297,11 @@ fn open_window(cx: &mut App) {
             None => cx.new(|cx| app::Peep::new(config::Config::path(), window, cx)),
         };
         if let Some(link) = cx.global_mut::<Shell>().link.take() {
-            peep.update(cx, |peep, cx| peep.follow_link(link, window, cx));
+            // Depois de a janela nascer inteira: um aviso antes disso derrubaria o app.
+            let peep = peep.clone();
+            window.defer(cx, move |window, cx| {
+                peep.update(cx, |peep, cx| peep.follow_link(link, window, cx));
+            });
         }
         peep
     });

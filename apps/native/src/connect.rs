@@ -29,8 +29,8 @@ pub struct Connect {
     name: Entity<InputState>,
     error: Option<&'static str>,
     testing: Option<Task<()>>,
-    /// Só o nome, para entrar por link.
-    only_name: bool,
+    /// Só o nome, para entrar por link: o título diz onde ("Entrar em <servidor>").
+    only_name: Option<String>,
     /// Há para onde voltar: mostra Cancelar.
     back: bool,
     _subscriptions: [Subscription; 3],
@@ -41,7 +41,7 @@ impl EventEmitter<ConnectEvent> for Connect {}
 impl Connect {
     pub fn new(
         saved: &Config,
-        only_name: bool,
+        only_name: Option<String>,
         back: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -76,7 +76,7 @@ impl Connect {
             cx.subscribe_in(&key, window, on_enter),
             cx.subscribe_in(&name, window, on_enter),
         ];
-        let first = if only_name { &name } else { &address };
+        let first = if only_name.is_some() { &name } else { &address };
         first.update(cx, |first, cx| first.focus(window, cx));
         Self {
             saved: saved.clone(),
@@ -95,7 +95,7 @@ impl Connect {
         if self.testing.is_some() {
             return;
         }
-        if self.only_name {
+        if self.only_name.is_some() {
             let name = self.name.read(cx).value().trim().to_string();
             if name.is_empty() {
                 self.error = Some("Preencha o nome");
@@ -164,16 +164,13 @@ impl Render for Connect {
             .border_1()
             .border_color(theme.border)
             .child(
-                div()
-                    .text_size(px(20.))
-                    .font_bold()
-                    .child(if self.only_name {
-                        "Entrar na sala"
-                    } else {
-                        "Conectar a um servidor"
-                    }),
+                div().text_size(px(20.)).font_bold().child(
+                    self.only_name
+                        .clone()
+                        .unwrap_or_else(|| "Conectar a um servidor".into()),
+                ),
             )
-            .when(!self.only_name, |form| {
+            .when(self.only_name.is_none(), |form| {
                 form.child(field("Endereço", &self.address))
                     .child(field("Chave de acesso", &self.key))
             })
@@ -204,7 +201,11 @@ impl Render for Connect {
                         Button::new("conectar")
                             .primary()
                             .large()
-                            .label(if self.only_name { "Entrar" } else { "Conectar" })
+                            .label(if self.only_name.is_some() {
+                                "Entrar"
+                            } else {
+                                "Conectar"
+                            })
                             .loading(self.testing.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),

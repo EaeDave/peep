@@ -110,12 +110,35 @@ fn entry(desktop: &str) -> impl Iterator<Item = &str> {
         .take_while(|line| !line.starts_with('['))
 }
 
+/// O Exec dividido em programa (como está escrito, com aspas e escapes) e o resto da linha.
+/// No arquivo, o escape dentro das aspas vem dobrado: `\\"` é uma aspa do caminho.
+#[cfg(target_os = "linux")]
+fn split_exec(exec: &str) -> (&str, &str) {
+    let exec = exec.trim_start();
+    let bytes = exec.as_bytes();
+    let end = if bytes.first() == Some(&b'"') {
+        let mut at = 1;
+        loop {
+            match bytes.get(at) {
+                None => break exec.len(),
+                Some(b'"') => break at + 1,
+                // Os caracteres escapados são todos ASCII: o salto não cai no meio de um.
+                Some(b'\\') if bytes.get(at + 1) == Some(&b'\\') => at += 3,
+                Some(_) => at += 1,
+            }
+        }
+    } else {
+        exec.find(char::is_whitespace).unwrap_or(exec.len())
+    };
+    exec.split_at(end.min(exec.len()))
+}
+
 /// O programa do Exec, sem as aspas e os escapes (o inverso de `autostart::exec_arg`).
 #[cfg(target_os = "linux")]
 fn program(exec: &str) -> Option<String> {
-    let exec = exec.trim().replace("\\\\", "\\");
+    let exec = split_exec(exec).0.replace("\\\\", "\\");
     let Some(quoted) = exec.strip_prefix('"') else {
-        return exec.split_whitespace().next().map(str::to_owned);
+        return Some(exec).filter(|exec| !exec.is_empty());
     };
     let mut out = String::new();
     let mut chars = quoted.chars();
@@ -129,7 +152,8 @@ fn program(exec: &str) -> Option<String> {
     None
 }
 
-/// O `desktop` com `Exec={exec} %u` e o tipo dos links; `None` quando já está assim.
+/// O `desktop` com o Exec abrindo `exec` e terminando em `%u` (os outros argumentos ficam), e o
+/// tipo dos links; `None` quando já está assim.
 #[cfg(target_os = "linux")]
 fn rewrite(desktop: &str, exec: &str) -> Option<String> {
     const TYPE: &str = "x-scheme-handler/peep;";
@@ -143,8 +167,13 @@ fn rewrite(desktop: &str, exec: &str) -> Option<String> {
             }
             inside = line.trim() == "[Desktop Entry]";
         }
-        if inside && line.starts_with("Exec=") {
-            out.push_str(&format!("Exec={exec} %u\n"));
+        if inside && let Some(old) = line.strip_prefix("Exec=") {
+            let rest = split_exec(old).1.replace("%U", "%u");
+            let url = rest.split_whitespace().any(|arg| arg == "%u");
+            out.push_str(&format!(
+                "Exec={exec}{rest}{}\n",
+                if url { "" } else { " %u" }
+            ));
         } else if inside && let Some(types) = line.strip_prefix("MimeType=") {
             typed = true;
             out.push_str(line);
@@ -232,6 +261,14 @@ mod tests {
              [Desktop Action Nova]\nExec=peep --nova\n"
         );
         assert_eq!(rewrite(&changed, "peep"), None);
+        // O que a pessoa pôs no Exec fica; só o programa e o `%u` do fim mudam.
+        let edited = "[Desktop Entry]\nExec=\"/opt/meus apps/peep\" --background\n";
+        let changed = rewrite(edited, "/usr/bin/peep").unwrap();
+        assert!(
+            changed.contains("Exec=/usr/bin/peep --background %u\n"),
+            "{changed}"
+        );
+        assert_eq!(rewrite(&changed, "/usr/bin/peep"), None);
         // Sem tipo, ele entra no fim da seção principal, antes da próxima.
         let changed = rewrite(
             "[Desktop Entry]\nExec=peep\n[Desktop Action Nova]\n",
@@ -264,6 +301,13 @@ mod tests {
         );
         assert_eq!(program("\"/a/b\" %u").as_deref(), Some("/a/b"));
         assert_eq!(program("\"/a/b"), None);
+        assert_eq!(program("\"/a b\" --x %u").as_deref(), Some("/a b"));
+        assert_eq!(split_exec(r#""/a \\" b" %u"#), (r#""/a \\" b""#, " %u"));
+        assert_eq!(
+            program(&super::super::autostart::exec_arg("/a \"b\"")).as_deref(),
+            Some("/a \"b\"")
+        );
+        assert_eq!(split_exec("peep"), ("peep", ""));
     }
 
     #[test]
