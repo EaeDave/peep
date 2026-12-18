@@ -4,6 +4,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::room::Join;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Person {
@@ -46,6 +49,8 @@ pub struct Server {
 pub enum Error {
     /// O servidor respondeu que a chave não vale.
     Key,
+    /// A sala não existe (código errado ou já expirado).
+    Missing,
     /// Sem resposta, ou uma resposta que não é a da room-api.
     Offline,
 }
@@ -61,34 +66,64 @@ pub static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("cliente HTTP não subiu")
 });
 
-async fn request_rooms(base: &str, secret: &str) -> Result<Server, Error> {
-    let offline = |error: reqwest::Error| {
-        log::warn!("lista de salas: {error}");
-        Error::Offline
+/// Manda a requisição no tokio e lê a resposta. Pode ser aguardado de fora do tokio.
+async fn send<T: DeserializeOwned + Send + 'static>(
+    request: reqwest::RequestBuilder,
+    secret: String,
+) -> Result<T, Error> {
+    let answer = async move {
+        let offline = |error: reqwest::Error| {
+            log::warn!("room-api: {error}");
+            Error::Offline
+        };
+        let response = request.bearer_auth(secret).send().await.map_err(offline)?;
+        match response.status() {
+            reqwest::StatusCode::UNAUTHORIZED => Err(Error::Key),
+            reqwest::StatusCode::NOT_FOUND => Err(Error::Missing),
+            _ => response
+                .error_for_status()
+                .map_err(offline)?
+                .json()
+                .await
+                .map_err(offline),
+        }
     };
-    let response = HTTP
-        .get(format!("{base}/rooms"))
-        .bearer_auth(secret)
-        .send()
-        .await
-        .map_err(offline)?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(Error::Key);
-    }
-    response
-        .error_for_status()
-        .map_err(offline)?
-        .json()
-        .await
-        .map_err(offline)
+    RUNTIME.spawn(answer).await.unwrap_or(Err(Error::Offline))
 }
 
-/// As salas do servidor e quem está em cada uma. Pode ser aguardado de fora do tokio.
+/// As salas do servidor e quem está em cada uma.
 pub async fn rooms(base: String, secret: String) -> Result<Server, Error> {
-    RUNTIME
-        .spawn(async move { request_rooms(&base, &secret).await })
+    send(HTTP.get(format!("{base}/rooms")), secret).await
+}
+
+/// Cria uma sala temporária e devolve o código dela.
+pub async fn create(base: String, secret: String, name: String) -> Result<String, Error> {
+    #[derive(Deserialize)]
+    struct Created {
+        code: String,
+    }
+    let request = HTTP
+        .post(format!("{base}/rooms"))
+        .json(&serde_json::json!({ "name": name }));
+    send::<Created>(request, secret)
         .await
-        .unwrap_or(Err(Error::Offline))
+        .map(|created| created.code)
+}
+
+/// Pede a entrada na sala `code`.
+pub async fn join(base: String, secret: String, code: String, name: String) -> Result<Join, Error> {
+    #[derive(Deserialize)]
+    struct Joined {
+        token: String,
+        url: String,
+    }
+    let request = HTTP
+        .post(format!("{base}/rooms/{code}/join"))
+        .json(&serde_json::json!({ "name": name }));
+    send::<Joined>(request, secret).await.map(|joined| Join {
+        url: joined.url,
+        token: joined.token,
+    })
 }
 
 #[cfg(test)]
@@ -104,10 +139,26 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let received = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
             let mut buffer = [0; 2048];
-            let read = stream.read(&mut buffer).unwrap();
+            // O corpo pode chegar depois do cabeçalho: lê até fechar o tamanho anunciado.
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                request.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                let Some((head, body)) = request.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let announced = head
+                    .to_lowercase()
+                    .split_once("content-length: ")
+                    .and_then(|(_, rest)| rest.lines().next()?.parse().ok())
+                    .unwrap_or(0);
+                if body.len() >= announced || read == 0 {
+                    break;
+                }
+            }
             stream.write_all(response.as_bytes()).unwrap();
-            String::from_utf8_lossy(&buffer[..read]).into_owned()
+            request
         });
         (base, received)
     }
@@ -145,10 +196,43 @@ mod tests {
         assert_eq!(result, Err(Error::Key));
 
         let (result, _) =
-            get("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            get("HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
         assert_eq!(result, Err(Error::Offline));
 
         let closed = futures::executor::block_on(rooms("http://127.0.0.1:1".into(), "x".into()));
         assert_eq!(closed, Err(Error::Offline));
+    }
+
+    #[test]
+    fn joining_sends_the_name_and_reads_the_token() {
+        let body = r#"{"token":"jwt","url":"ws://lk","room":"ABC-DEF"}"#;
+        let (base, received) = serve(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        let joined = futures::executor::block_on(join(
+            base,
+            "chave".into(),
+            "ABC-DEF".into(),
+            "Davi".into(),
+        ))
+        .unwrap();
+        let received = received.join().unwrap();
+        assert!(received.starts_with("POST /rooms/ABC-DEF/join "));
+        assert!(received.ends_with(r#"{"name":"Davi"}"#));
+        assert_eq!(
+            (joined.url.as_str(), joined.token.as_str()),
+            ("ws://lk", "jwt")
+        );
+    }
+
+    #[test]
+    fn a_code_that_does_not_exist_is_told_apart() {
+        let (base, _) = serve(
+            "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string(),
+        );
+        let missing =
+            futures::executor::block_on(join(base, "x".into(), "ABC-DEF".into(), "D".into()));
+        assert!(matches!(missing, Err(Error::Missing)));
     }
 }

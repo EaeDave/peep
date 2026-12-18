@@ -102,7 +102,9 @@ impl Connect {
                 match answer {
                     Ok(_) => cx.emit(ConnectEvent::Connected(config)),
                     Err(api::Error::Key) => this.error = Some("Chave recusada"),
-                    Err(api::Error::Offline) => this.error = Some("Servidor não respondeu"),
+                    Err(api::Error::Offline | api::Error::Missing) => {
+                        this.error = Some("Servidor não respondeu")
+                    }
                 }
                 cx.notify();
             })
