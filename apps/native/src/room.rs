@@ -438,7 +438,6 @@ impl Watch {
 
     /// O quadro que espera ser pego, se houver. Quadro que fica sem ser pego faz a prévia da
     /// minha tela parar até ser pego.
-    #[allow(dead_code)] // só a janela usa
     pub fn latest(&self) -> Option<Picture> {
         self.slot.latest()
     }

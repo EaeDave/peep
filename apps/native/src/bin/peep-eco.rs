@@ -461,8 +461,9 @@ async fn preview(
         format!("{idle} quadros feitos sem ninguém pegar"),
     );
     mirror.set_size(0, 0);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    mirror.next().await;
+    // O quadro que já estava a caminho ainda chega.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    mirror.latest();
     let paused = pull(&mirror, 1.).await;
     checks.check(
         "a prévia pausada não faz quadros",
