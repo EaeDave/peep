@@ -2,12 +2,14 @@
 
 > App desktop minimalista para salas temporárias de compartilhamento de tela e câmera entre amigos, self-hosted numa VPS própria.
 
+> **Depois do MVP:** os clientes Windows (Tauri) e Linux (Quickshell + Chromium) deram lugar a um app nativo único em `apps/native` (Rust, GPUI e SDK Rust do LiveKit), que se atualiza sozinho pelas releases do GitHub. As seções 5.4 e 5.5 ficam como registro do MVP.
+
 | Campo | Valor |
 |---|---|
 | Versão | 0.1 (MVP) |
 | Data | 20/10/2026 |
 | Público | Grupo fechado de amigos (≈ 2–8 pessoas por sala) |
-| Plataformas | Windows 10/11 (tray app) · Linux Hyprland/Wayland com Quickshell · qualquer navegador Chromium (fallback) |
+| Plataformas | Windows 10/11 e Linux (app nativo) · qualquer navegador Chromium (fallback) |
 | Infra | VPS Oracle ARM64 (4 vCPU, 24 GB RAM) com Coolify |
 
 ---
@@ -71,8 +73,7 @@ Desde agosto de 2026 o compartilhamento de tela, o Go Live e as chamadas de víd
 | Mídia (SFU + TURN) | LiveKit Server (self-hosted, imagem ARM64) | Maduro, SDKs oficiais, simulcast, TURN embutido |
 | API de salas/tokens | Go 1.23+ com `github.com/livekit/server-sdk-go/v2` | SDK oficial, binário pequeno, simples |
 | Frontend | SvelteKit (`adapter-static`) + TypeScript + `livekit-client` | Leve, build estático reaproveitado no Tauri |
-| Windows | Tauri v2 (Rust) + WebView2 | Tray nativo, instalador ~5–10 MB, WebView2 = Chromium |
-| Linux | Widget QML no Quickshell + Chromium em modo `--app` | Integração nativa com a barra; Chromium captura bem no Wayland via PipeWire |
+| Windows e Linux | App nativo em Rust: GPUI + SDK Rust do LiveKit | Um executável só nos dois sistemas, sem navegador embutido |
 | Infra | Coolify (docker compose) | Já disponível |
 | Banco | Nenhum no MVP | Postgres existente fica reservado para o futuro |
 
@@ -97,14 +98,9 @@ peep/
 │   │   ├── src/lib/livekit/                 # wrapper de conexão/publicação
 │   │   ├── src/lib/platform.ts              # detecta Tauri / browser
 │   │   └── Dockerfile                        # nginx/caddy servindo o build
-│   ├── desktop/                  # Tauri v2 (Windows)
-│   │   ├── src-tauri/src/main.rs
-│   │   ├── src-tauri/tauri.conf.json
-│   │   └── src-tauri/capabilities/
-│   └── quickshell/               # widget QML para Linux
-│       ├── PeepButton.qml
-│       ├── PeepPopup.qml
-│       └── peep-launch.sh
+│   └── native/                   # app nativo de Windows e Linux (Rust)
+│       ├── src/main.rs
+│       └── src/update.rs         # atualização pelas releases do GitHub
 └── docs/
     └── PRD.md
 ```

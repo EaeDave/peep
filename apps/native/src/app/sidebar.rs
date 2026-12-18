@@ -10,7 +10,7 @@ use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
-    h_flex, v_flex,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
@@ -22,6 +22,7 @@ use super::{Active, BAR, Face, Peep, RAIL, SIDEBAR, Section, avatar, live_badge,
 use crate::api::{self, Room};
 use crate::room::Link;
 use crate::theme;
+use crate::update::{self, UpdateState};
 
 impl Peep {
     pub(super) fn sidebar(
@@ -542,6 +543,34 @@ impl Peep {
             .on_click(
                 cx.listener(|this, _, window, cx| this.open_settings(Section::Voice, window, cx)),
             );
+        let state = update::current();
+        let busy = matches!(state, UpdateState::Downloading | UpdateState::Ready);
+        let tip = match state {
+            UpdateState::Available(version) => Some(format!("Instalar o Peep {version}")),
+            UpdateState::Failed(error) => Some(format!("A atualização falhou: {error}")),
+            _ if busy => Some("Atualizando…".into()),
+            _ => None,
+        };
+        let updating = tip.map(|tip| {
+            let button = Button::new("atualizar")
+                .small()
+                .primary()
+                .loading(busy)
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    // O app reabre ao atualizar, e isso derrubaria a sala.
+                    if this.room.is_some() {
+                        window.push_notification("Saia da sala para atualizar", cx);
+                    } else {
+                        update::install();
+                    }
+                }));
+            if rail {
+                button.icon(IconName::Download)
+            } else {
+                button.label("Atualizar")
+            }
+        });
         let me = avatar(&self.config.name, px(30.));
         let panel = div().flex().flex_shrink_0().border_t_1().border_color(line);
         if rail {
@@ -550,6 +579,7 @@ impl Peep {
                 .items_center()
                 .gap_1()
                 .py_2()
+                .children(updating)
                 .child(mic)
                 .child(sound)
                 .child(gear)
@@ -568,6 +598,7 @@ impl Peep {
                     .font_semibold()
                     .child(SharedString::from(&self.config.name)),
             )
+            .children(updating)
             .child(mic)
             .child(sound)
             .child(gear)
