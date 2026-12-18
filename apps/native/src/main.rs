@@ -74,13 +74,25 @@ fn main() {
     update::start();
 
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
-    let mut incoming = match platform::single::claim() {
-        Claim::First(incoming) => {
-            room::clean_leftover_sound();
-            incoming
+    // A versão nova (depois de atualizar) pode subir antes de a velha terminar de sair.
+    let mut waits = if std::env::var_os(update::RELAUNCHED).is_some() {
+        30
+    } else {
+        0
+    };
+    let mut incoming = loop {
+        match platform::single::claim() {
+            Claim::First(incoming) => {
+                room::clean_leftover_sound();
+                break incoming;
+            }
+            Claim::Second if waits > 0 => {
+                waits -= 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // O que já está rodando mostra a janela dele.
+            Claim::Second => return,
         }
-        // O que já está rodando mostra a janela dele.
-        Claim::Second => return,
     };
 
     gpui_kit::application()

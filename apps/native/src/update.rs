@@ -284,8 +284,20 @@ async fn apply(pending: &Pending, key: &str) -> anyhow::Result<PathBuf> {
 }
 
 /// Abre `exe` com os mesmos argumentos e fecha este processo. Só volta se não abriu.
+/// Marca a versão nova aberta por `relaunch`, que espera esta sair para ser o app.
+pub const RELAUNCHED: &str = "PEEP_ATUALIZADO";
+
 fn relaunch(exe: &Path) -> std::io::Error {
-    match Command::new(exe).args(std::env::args_os().skip(1)).spawn() {
+    let child = Command::new(exe)
+        // Quem clicou em Atualizar quer a janela de volta, mesmo se o app subiu na bandeja.
+        .args(
+            std::env::args_os()
+                .skip(1)
+                .filter(|arg| arg != "--background"),
+        )
+        .env(RELAUNCHED, "1")
+        .spawn();
+    match child {
         Ok(_) => std::process::exit(0),
         Err(error) => error,
     }
