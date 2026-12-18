@@ -88,6 +88,8 @@ fn main() {
                 KeyBinding::new("f", app::ToggleFullscreen, Some("Sala && !Input")),
                 KeyBinding::new("escape", app::Back, Some("Sala && !Input")),
                 KeyBinding::new("ctrl-q", Quit, None),
+                KeyBinding::new("ctrl-shift-s", app::ToggleScreen, Some("Sala")),
+                KeyBinding::new("ctrl-shift-c", app::ToggleCamera, Some("Sala")),
             ]);
             cx.on_action(|_: &Quit, cx| quit(cx));
 

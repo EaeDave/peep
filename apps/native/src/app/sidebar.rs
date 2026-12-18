@@ -8,7 +8,8 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -357,9 +358,7 @@ impl Peep {
         if rail {
             return panel.justify_center().py_2().child(leave);
         }
-        panel
-            .px_3()
-            .py_2()
+        let status = h_flex()
             .gap_2()
             .child(Icon::new(IconName::Signal).text_color(rgb(color)))
             .child(
@@ -381,7 +380,52 @@ impl Peep {
                             .child(room.label.clone()),
                     ),
             )
-            .child(leave)
+            .child(leave);
+        let snapshot = room.snapshot.as_ref();
+        let ready = snapshot.is_some_and(|snapshot| snapshot.link == Link::Connected);
+        let sharing = snapshot.and_then(|snapshot| snapshot.sharing);
+        let camera = snapshot.is_some_and(|snapshot| snapshot.camera);
+        let screen = Button::new("tela")
+            .outline()
+            .w_full()
+            .icon(Icon::new(IconName::Monitor))
+            .label("Tela")
+            .disabled(!ready)
+            .selected(sharing.is_some())
+            .tooltip("Compartilhar tela (Ctrl+Shift+S)");
+        let screen = match sharing {
+            Some(sharing) => Popover::new("menu-tela")
+                .anchor(Anchor::BottomLeft)
+                .trigger(screen)
+                .child(self.live_menu(sharing, cx))
+                .into_any_element(),
+            None => screen
+                .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)))
+                .into_any_element(),
+        };
+        let camera = Button::new("camera")
+            .outline()
+            .w_full()
+            .icon(Icon::new(IconName::Video))
+            .label("Câmera")
+            .disabled(!ready)
+            .selected(camera)
+            .tooltip("Câmera (Ctrl+Shift+C)")
+            .on_click(cx.listener(|this, _, _, _| this.toggle_camera()));
+        v_flex()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(line)
+            .px_3()
+            .py_2()
+            .gap_2()
+            .child(status)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(screen))
+                    .child(div().flex_1().child(camera)),
+            )
     }
 
     /// O painel da pessoa: quem ela é, microfone e som. Vale dentro e fora de sala.

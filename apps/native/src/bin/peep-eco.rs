@@ -39,7 +39,10 @@ use livekit::webrtc::prelude::{
     I420Buffer, RtcVideoSource, VideoFrame, VideoResolution, VideoRotation,
 };
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use room::{Feed, Join, Link, Lost, Member, MicSource, Options, Render, Session, Snapshot, Watch};
+use room::{
+    Feed, Join, Link, Lost, Member, MicSource, Options, Quality, Render, Session, Share, Snapshot,
+    Source, Watch,
+};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -355,6 +358,104 @@ async fn video(
     Ok(())
 }
 
+/// Quadros convertidos por segundo em `watch` ao longo de 2 s.
+async fn rate(watch: &Watch) -> f64 {
+    let start = (watch.decoded(), std::time::Instant::now());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    (watch.decoded() - start.0) as f64 / start.1.elapsed().as_secs_f64()
+}
+
+/// A Ana transmite a tela de teste pelo motor e a Bia assiste: resolução e fps seguem a escolha,
+/// a troca no meio não tira a Bia do palco, e parar some com a tela. A câmera de verdade só com
+/// `PEEP_ECO_CAMERA=1`, para não acender a câmera de quem roda o teste sem querer.
+async fn share(
+    checks: &mut Checks,
+    ana: &Session,
+    ana_state: &mut watch::Receiver<Snapshot>,
+    bia: &Session,
+    state: &mut watch::Receiver<Snapshot>,
+) {
+    let mut chosen = Share {
+        source: Source::Test,
+        quality: Quality {
+            height: 720,
+            fps: 30,
+        },
+        sound: false,
+    };
+    ana.share(chosen);
+    let known = until(ana_state, |s| {
+        s.sharing
+            .is_some_and(|sharing| sharing.size == Some((2560, 1440)))
+    })
+    .await;
+    let seen = until(state, |s| named(s, "Ana").is_some_and(|ana| ana.screen)).await;
+    checks.check(
+        "a Ana transmite e a Bia vê",
+        known && seen,
+        format!(
+            "fonte {:?}",
+            ana_state.borrow().sharing.and_then(|s| s.size)
+        ),
+    );
+    let Some(ana_id) = named(&state.borrow(), "Ana").map(|ana| ana.identity.clone()) else {
+        return;
+    };
+    let screen = bia.watch(&ana_id, Feed::Screen);
+    let size = frame(&screen, |_, _| true).await;
+    let fps = rate(&screen).await;
+    checks.check(
+        "720p a 30 fps chega assim",
+        size == Some((1280, 720)) && (24.0..=33.0).contains(&fps),
+        format!("{size:?}, {fps:.1} fps"),
+    );
+
+    chosen.quality = Quality {
+        height: 1080,
+        fps: 60,
+    };
+    ana.share(chosen);
+    let size = frame(&screen, |width, _| width == 1920).await;
+    let fps = rate(&screen).await;
+    checks.check(
+        "trocar para 1080p a 60 fps no meio vale sem sair do palco",
+        size == Some((1920, 1080)) && fps >= 45.0,
+        format!("{size:?}, {fps:.1} fps"),
+    );
+
+    ana.repick();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let fps = rate(&screen).await;
+    checks.check(
+        "trocar a fonte segue na mesma transmissão",
+        fps >= 45.0,
+        format!("{fps:.1} fps"),
+    );
+    drop(screen);
+
+    ana.stop_share();
+    let gone = until(state, |s| named(s, "Ana").is_some_and(|ana| !ana.screen)).await;
+    let off = ana_state.borrow().sharing.is_none();
+    checks.check("parar tira a tela da sala", gone && off, "sem tela");
+
+    if std::env::var_os("PEEP_ECO_CAMERA").is_none() {
+        println!("pulado câmera de verdade: rode com PEEP_ECO_CAMERA=1");
+        return;
+    }
+    ana.set_camera(true);
+    let seen = until(state, |s| named(s, "Ana").is_some_and(|ana| ana.camera)).await;
+    let camera = bia.watch(&ana_id, Feed::Camera);
+    let size = frame(&camera, |_, _| true).await;
+    checks.check(
+        "a câmera da Ana chega",
+        seen && size.is_some(),
+        format!("{size:?}"),
+    );
+    ana.set_camera(false);
+    let off = until(state, |s| named(s, "Ana").is_some_and(|ana| !ana.camera)).await;
+    checks.check("desligar a câmera tira da sala", off, "sem câmera");
+}
+
 fn named<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a Member> {
     snapshot.members.iter().find(|member| member.name == name)
 }
@@ -640,6 +741,7 @@ async fn echo(checks: &mut Checks) -> Result<()> {
     checks.check("Bia deixa de ver a Ana falando", silent, "speaking: false");
 
     video(checks, &code, &bia, &mut state, &mut ear).await?;
+    share(checks, &ana, &mut ana_state, &bia, &mut state).await;
 
     drop(ana);
     let left = until(&mut state, |s| s.members.len() == 1).await;

@@ -47,7 +47,7 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
-    fn put(&self, picture: Picture) {
+    pub fn put(&self, picture: Picture) {
         *self.latest.lock().unwrap() = Some(picture);
         self.decoded.fetch_add(1, Relaxed);
         self.ready.notify_one();
