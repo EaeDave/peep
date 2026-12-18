@@ -480,7 +480,12 @@ impl Peep {
 
     /// Entra na sala `code`, saindo da que estiver aberta.
     fn enter(&mut self, code: String, cx: &mut Context<Self>) {
-        if self.room.as_ref().is_some_and(|room| room.code == code) {
+        // A atualização em curso reabre o app quando termina: derrubaria a sala.
+        let updating = matches!(
+            crate::update::current(),
+            crate::update::UpdateState::Downloading | crate::update::UpdateState::Ready
+        );
+        if updating || self.room.as_ref().is_some_and(|room| room.code == code) {
             return;
         }
         // Quem escolheu outra sala enquanto uma era criada não é levado para a criada.

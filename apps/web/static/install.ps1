@@ -88,6 +88,8 @@ try {
     if (Test-Path -LiteralPath $target) {
         Move-Item -LiteralPath $target -Destination $previous -Force
     }
+    # Keeps the internet-zone mark a browser download would have, so SmartScreen still checks it.
+    Set-Content -LiteralPath $downloaded -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" -Encoding ASCII
     Move-Item -LiteralPath $downloaded -Destination $target
     Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
 
