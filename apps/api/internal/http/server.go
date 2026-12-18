@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -144,21 +145,34 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	code, exp := s.store.Create(time.Now())
-	res := map[string]any{"code": code, "expiresAt": exp.UTC().Format(time.RFC3339)}
-	if b.Private {
-		// Never announced: the code would let any key holder in.
-		s.store.MarkPrivate(code)
-		link, err := s.createPrivate(r.Context(), code)
-		if err != nil {
-			s.store.Delete(code)
-			slog.Warn("create private room: livekit", "err", err)
+	var code string
+	var exp time.Time
+	var rm *livekit.Room
+	for range 5 {
+		code, exp = s.store.Create(time.Now())
+		var err error
+		if rm, err = s.claim(r.Context(), code, b.Private); err == nil {
+			break
+		}
+		s.store.Delete(code) // left for code() to adopt from LiveKit with its real state
+		if !errors.Is(err, errTaken) {
+			slog.Warn("create room: livekit", "err", err)
 			writeErr(w, http.StatusServiceUnavailable, "livekit unavailable")
 			return
 		}
-		res["link"] = link
+		code = ""
+	}
+	if code == "" {
+		writeErr(w, http.StatusServiceUnavailable, "no free room code")
+		return
+	}
+	res := map[string]any{"code": code, "expiresAt": exp.UTC().Format(time.RFC3339)}
+	if b.Private {
+		// Never announced: the code would let any key holder in.
+		s.store.SetPrivate(code, rm.CreationTime, 0)
+		res["link"] = s.link(rm, 0)
 		// Even the creator enters through this: the server key does not open a private room.
-		res["guest"] = s.guestBearer(code, time.Now().Add(GuestTTL))
+		res["guest"] = s.guestBearer(code, rm.CreationTime, 0, time.Now().Add(GuestTTL))
 		slog.Info("private room created", "code", code)
 	} else {
 		slog.Info("room created", "code", code)
@@ -194,8 +208,8 @@ func (s *Server) code(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	s.store.Adopt(code, time.Unix(res.Rooms[0].CreationTime, 0), now)
-	if parseMeta(res.Rooms[0].Metadata).Private {
-		s.store.MarkPrivate(code)
+	if meta := parseMeta(res.Rooms[0].Metadata); meta.Private {
+		s.store.SetPrivate(code, res.Rooms[0].CreationTime, meta.Gen)
 	}
 	slog.Info("room recovered from livekit", "code", code)
 	return code, true

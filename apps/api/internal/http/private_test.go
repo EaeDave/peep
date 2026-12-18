@@ -1,9 +1,11 @@
 package http
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -131,7 +133,7 @@ func TestPrivateRoom(t *testing.T) {
 	if w := request(h, "GET", "/rooms/OPN-ROM", forged, ""); w.Code != http.StatusUnauthorized {
 		t.Errorf("guest bearer edited to another room: %d", w.Code)
 	}
-	if expired := s.guestBearer(created.Code, time.Now().Add(-time.Second)); request(h, "GET", room, expired, "").Code != http.StatusUnauthorized {
+	if expired := s.guestBearer(created.Code, lk.live[created.Code], 0, time.Now().Add(-time.Second)); request(h, "GET", room, expired, "").Code != http.StatusUnauthorized {
 		t.Error("expired guest bearer accepted")
 	}
 
@@ -147,30 +149,50 @@ func TestPrivateRoom(t *testing.T) {
 		t.Errorf("rotate an open room: %d", w.Code)
 	}
 
-	// Rotate (the creator, by its guest bearer): the old link dies at once, the new one works.
+	// Rotate (the creator, by its guest bearer): the old link and every old bearer
+	// die at once; the caller gets a new bearer and the room hears the new link.
 	w = request(h, "POST", room+"/link", created.Guest, "")
-	var rotated struct{ Link string }
+	var rotated struct{ Link, Guest string }
 	json.Unmarshal(w.Body.Bytes(), &rotated)
-	if w.Code != http.StatusOK || rotated.Link == "" || rotated.Link == created.Link {
+	if w.Code != http.StatusOK || rotated.Link == "" || rotated.Link == created.Link || rotated.Guest == "" {
 		t.Fatalf("rotate: %d %s", w.Code, w.Body)
 	}
 	if c, _, _ := invite(h, created.Link); c != http.StatusNotFound {
 		t.Errorf("old link after rotate: %d", c)
 	}
-	if c, _, _ := invite(h, rotated.Link); c != http.StatusOK {
-		t.Errorf("new link: %d", c)
+	for _, old := range []string{guest, created.Guest} {
+		for _, p := range []struct{ method, path, body string }{
+			{"POST", room + "/join", `{"name":"Bia"}`},
+			{"GET", room + "/messages", ""},
+			{"POST", room + "/link", ""},
+		} {
+			if w := request(h, p.method, p.path, old, p.body); w.Code != http.StatusUnauthorized {
+				t.Errorf("old bearer %s %s after rotate: %d, want 401", p.method, p.path, w.Code)
+			}
+		}
 	}
-	if w := request(h, "GET", room, guest, ""); w.Code != http.StatusOK {
-		t.Errorf("guest inside lost access on rotate: %d", w.Code)
+	if w := request(h, "GET", room, rotated.Guest, ""); w.Code != http.StatusOK {
+		t.Errorf("caller's new bearer: %d", w.Code)
+	}
+	last := slk.sent[len(slk.sent)-1]
+	if last.Room != created.Code || last.GetTopic() != LinkTopic || last.Kind != livekit.DataPacket_RELIABLE || string(last.Data) != `{"link":"`+rotated.Link+`"}` {
+		t.Errorf("new link not sent to the room: %+v", last)
+	}
+	c, guest, _ = invite(h, rotated.Link) // an app inside re-joins through the new link
+	if c != http.StatusOK || request(h, "GET", room, guest, "").Code != http.StatusOK {
+		t.Errorf("re-join through the new link: %d", c)
 	}
 
-	// API restart: a fresh process over the same LiveKit keeps link and bearer.
+	// API restart: a fresh process over the same LiveKit keeps link and bearer, and the revocation.
 	h2 := New(cfg, newStore(t), slk, chats).Handler()
 	if w := request(h2, "GET", room, "inv", ""); w.Code != http.StatusNotFound {
 		t.Errorf("server key after restart: %d, want 404", w.Code)
 	}
 	if w := request(h2, "GET", room, guest, ""); w.Code != http.StatusOK {
 		t.Errorf("guest bearer after restart: %d", w.Code)
+	}
+	if w := request(h2, "GET", room, created.Guest, ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("revoked bearer after restart: %d", w.Code)
 	}
 	if c, _, _ := invite(h2, rotated.Link); c != http.StatusOK {
 		t.Errorf("link after restart: %d", c)
@@ -184,17 +206,30 @@ func TestPrivateRoom(t *testing.T) {
 	if c, _, _ := invite(h2, rotated.Link); c != http.StatusNotFound {
 		t.Errorf("link of a finished room: %d", c)
 	}
+	// Its code reused by a later room (private with the same gen, or open), after the store forgot it.
 	lk.live[created.Code] = time.Now().Add(time.Hour).Unix()
 	if c, _, _ := invite(h2, rotated.Link); c != http.StatusNotFound {
 		t.Errorf("link opened a new room with the same code: %d", c)
+	}
+	for _, meta := range []string{lk.meta[created.Code], ""} {
+		lk.meta[created.Code] = meta
+		if w := request(New(cfg, newStore(t), slk, chats).Handler(), "GET", room, guest, ""); w.Code != http.StatusUnauthorized {
+			t.Errorf("bearer opened a new room (metadata %q) with the same code: %d", meta, w.Code)
+		}
 	}
 	for _, m := range discord {
 		if strings.Contains(m, created.Code) {
 			t.Errorf("private code sent to Discord: %s", m)
 		}
 	}
+	// A new code that LiveKit already runs (the store forgot it on a restart) is never handed out or overwritten.
+	for _, private := range []bool{false, true} {
+		if _, err := s.claim(context.Background(), "OPN-ROM", private); !errors.Is(err, errTaken) || lk.meta["OPN-ROM"] != "" {
+			t.Errorf("claim of a live code (private %v): %v, metadata %q", private, err, lk.meta["OPN-ROM"])
+		}
+	}
 	lk.down = true
-	if w := request(h, "POST", "/rooms", "inv", `{"name":"Rafa","private":true}`); w.Code != http.StatusServiceUnavailable {
+	if w := request(New(cfg, newStore(t), slk, chats).Handler(), "POST", "/rooms", "inv", `{"name":"Rafa","private":true}`); w.Code != http.StatusServiceUnavailable { // own rate limit budget
 		t.Errorf("create private with livekit down: %d", w.Code)
 	}
 }

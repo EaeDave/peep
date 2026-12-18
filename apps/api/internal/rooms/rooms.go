@@ -70,6 +70,9 @@ func newCode() string {
 type entry struct {
 	createdAt, lastSeen time.Time
 	private             bool
+	// A private room's LiveKit creation time and link generation: guest bearers must match both.
+	lkCreated int64
+	gen       int
 }
 
 // Fixed is a named room that always exists: it never expires and Sweep skips it.
@@ -271,14 +274,23 @@ func (s *Store) Delete(code string) {
 	delete(s.m, code)
 }
 
-// MarkPrivate flags a registered code as a private room (never announced).
-func (s *Store) MarkPrivate(code string) {
+// SetPrivate flags a registered code as a private room (never announced) and
+// records which LiveKit room and link generation its guests belong to.
+func (s *Store) SetPrivate(code string, lkCreated int64, gen int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e, ok := s.m[code]; ok {
-		e.private = true
+		e.private, e.lkCreated, e.gen = true, lkCreated, gen
 		s.m[code] = e
 	}
+}
+
+// PrivateState returns what SetPrivate recorded; false when code is not a private room.
+func (s *Store) PrivateState(code string) (lkCreated int64, gen int, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.m[code]
+	return e.lkCreated, e.gen, e.private
 }
 
 // IsPrivate reports whether code is a registered private room.

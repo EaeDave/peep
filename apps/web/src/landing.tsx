@@ -134,7 +134,12 @@ function PrivateRoom({ link }: { link: string }) {
   const href = deepLink(link, process.env.PEEP_API_URL ?? "", origin);
   useEffect(() => {
     document.title = "Sala privada · Peep";
-    window.location.href = href;
+    // A hidden iframe tries the app without leaving the page (unknown schemes show an error page).
+    const frame = document.createElement("iframe");
+    frame.style.display = "none";
+    frame.src = href;
+    document.body.append(frame);
+    return () => frame.remove();
   }, [href]);
   return (
     <div className="mx-auto flex min-h-dvh max-w-3xl flex-col px-5 sm:px-10">

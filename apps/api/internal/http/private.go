@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -77,29 +78,44 @@ func linkCode(link string) (string, []byte, bool) {
 	return code, b[6:], ok
 }
 
-func (s *Server) guestSig(code, exp string) string {
+// guestPayload is what a guest bearer signs: "<code>.<created>.<gen>.<exp>".
+func guestPayload(code string, created int64, gen int, exp time.Time) string {
+	return code + "." + strconv.FormatInt(created, 10) + "." + strconv.Itoa(gen) + "." + strconv.FormatInt(exp.Unix(), 10)
+}
+
+func (s *Server) guestSig(payload string) string {
 	m := hmac.New(sha256.New, s.key("guest"))
-	m.Write([]byte(code + "\x00" + exp))
+	m.Write([]byte(payload))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
-// guestBearer lets its holder into code's room-scoped routes until exp.
-func (s *Server) guestBearer(code string, exp time.Time) string {
-	e := strconv.FormatInt(exp.Unix(), 10)
-	return "guest." + code + "." + e + "." + s.guestSig(code, e)
+// guestBearer lets its holder into the room-scoped routes of one private room
+// (code + LiveKit creation time) until exp, while the link generation is gen.
+func (s *Server) guestBearer(code string, created int64, gen int, exp time.Time) string {
+	p := guestPayload(code, created, gen, exp)
+	return "guest." + p + "." + s.guestSig(p)
 }
 
-// guestCode returns the room a valid, unexpired guest bearer is for.
-func (s *Server) guestCode(bearer string, now time.Time) (string, bool) {
+type guest struct {
+	code    string
+	created int64
+	gen     int
+}
+
+// parseGuest checks a guest bearer's signature and expiry.
+func (s *Server) parseGuest(bearer string, now time.Time) (guest, bool) {
 	parts := strings.Split(bearer, ".")
-	if len(parts) != 4 || parts[0] != "guest" {
-		return "", false
+	if len(parts) != 6 || parts[0] != "guest" {
+		return guest{}, false
 	}
-	exp, err := strconv.ParseInt(parts[2], 10, 64)
-	if err != nil || now.Unix() >= exp || !hmac.Equal([]byte(parts[3]), []byte(s.guestSig(parts[1], parts[2]))) {
-		return "", false
+	created, err1 := strconv.ParseInt(parts[2], 10, 64)
+	gen, err2 := strconv.Atoi(parts[3])
+	exp, err3 := strconv.ParseInt(parts[4], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || now.Unix() >= exp ||
+		!hmac.Equal([]byte(parts[5]), []byte(s.guestSig(strings.Join(parts[1:5], ".")))) {
+		return guest{}, false
 	}
-	return parts[1], true
+	return guest{parts[1], created, gen}, true
 }
 
 // roomAuth accepts a guest bearer of the path's room, or the invite secret for
@@ -122,27 +138,52 @@ func (s *Server) roomAuth(h http.HandlerFunc) http.Handler {
 			return
 		}
 		bearer, _ := strings.CutPrefix(got, "Bearer ")
-		guest, ok := s.guestCode(bearer, time.Now())
+		g, ok := s.parseGuest(bearer, time.Now())
 		code, valid := rooms.Normalize(r.PathValue("code"))
-		if !ok || !valid || code != guest {
+		if !ok || !valid || code != g.code {
 			writeErr(w, http.StatusUnauthorized, "invalid invite secret")
+			return
+		}
+		if _, ok := s.code(w, r); !ok { // after a restart, adopts created/gen from LiveKit
+			return
+		}
+		// Same room (not a later one reusing the code) and the link not changed since.
+		if created, gen, private := s.store.PrivateState(code); !private || created != g.created || gen != g.gen {
+			writeErr(w, http.StatusUnauthorized, "guest access revoked")
 			return
 		}
 		h(w, r)
 	})
 }
 
-// createPrivate creates code's LiveKit room now (so it outlives an API restart
-// and the gap before anyone joins) and returns its first link.
-func (s *Server) createPrivate(ctx context.Context, code string) (string, error) {
+var errTaken = errors.New("code already live in livekit")
+
+// claim makes sure code is not a room LiveKit already runs (the store forgets
+// them on a restart) and, for a private room, creates it in LiveKit now so it
+// outlives an API restart and the gap before anyone joins.
+func (s *Server) claim(ctx context.Context, code string, private bool) (*livekit.Room, error) {
+	rm, err := s.liveRoom(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	if rm != nil {
+		return nil, errTaken
+	}
+	if !private {
+		return nil, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	grace := uint32(PrivateGrace / time.Second)
-	rm, err := s.lk.CreateRoom(ctx, &livekit.CreateRoomRequest{Name: code, EmptyTimeout: grace, DepartureTimeout: grace, Metadata: roomMeta{Private: true}.String()})
+	rm, err = s.lk.CreateRoom(ctx, &livekit.CreateRoomRequest{Name: code, EmptyTimeout: grace, DepartureTimeout: grace, Metadata: roomMeta{Private: true}.String()})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return s.link(rm, 0), nil
+	// CreateRoom returns a room someone opened since the check above instead of a new one.
+	if rm.NumParticipants > 0 {
+		return nil, errTaken
+	}
+	return rm, nil
 }
 
 // liveRoom returns code's LiveKit room, nil when it is not live.
@@ -184,7 +225,7 @@ func (s *Server) inviteJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	s.store.Adopt(code, time.Unix(rm.CreationTime, 0), now)
-	s.store.MarkPrivate(code)
+	s.store.SetPrivate(code, rm.CreationTime, meta.Gen)
 	jwt, err := token.Issue(s.cfg.APIKey, s.cfg.APISecret, code, name)
 	if err != nil {
 		slog.Error("issue token", "err", err)
@@ -194,12 +235,16 @@ func (s *Server) inviteJoin(w http.ResponseWriter, r *http.Request) {
 	slog.Info("join by link", "code", code)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token": jwt, "url": s.cfg.PublicWSURL, "room": code,
-		"guest": s.guestBearer(code, now.Add(GuestTTL)), "serverName": s.cfg.ServerName, "private": true,
+		"guest": s.guestBearer(code, rm.CreationTime, meta.Gen, now.Add(GuestTTL)), "serverName": s.cfg.ServerName, "private": true,
 	})
 }
 
-// rotateLink revokes a private room's link at once (nobody inside is kicked)
-// and returns the new one.
+// LinkTopic is the LiveKit data topic that tells a private room its new link.
+const LinkTopic = "peep.link"
+
+// rotateLink revokes a private room's link and every guest bearer at once.
+// Nobody is kicked from the call: the caller gets a new bearer, and the room
+// gets the new link over LinkTopic so the apps inside re-join through it.
 func (s *Server) rotateLink(w http.ResponseWriter, r *http.Request) {
 	code, ok := s.code(w, r)
 	if !ok {
@@ -212,7 +257,7 @@ func (s *Server) rotateLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta := roomMeta{}
-	if rm != nil {
+	if created, _, _ := s.store.PrivateState(code); rm != nil && rm.CreationTime == created {
 		meta = parseMeta(rm.Metadata)
 	}
 	if !meta.Private {
@@ -227,6 +272,14 @@ func (s *Server) rotateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "livekit unavailable")
 		return
 	}
+	s.store.SetPrivate(code, rm.CreationTime, meta.Gen)
+	link := s.link(rm, meta.Gen)
+	data, _ := json.Marshal(map[string]string{"link": link})
+	topic := LinkTopic
+	if _, err := s.lk.SendData(ctx, &livekit.SendDataRequest{Room: code, Data: data, Kind: livekit.DataPacket_RELIABLE, Topic: &topic}); err != nil {
+		// The link already changed: whoever missed it gets 401 and needs the new link shared again.
+		slog.Warn("rotate link: livekit send data", "code", code, "err", err)
+	}
 	slog.Info("link rotated", "code", code)
-	writeJSON(w, http.StatusOK, map[string]string{"link": s.link(rm, meta.Gen)})
+	writeJSON(w, http.StatusOK, map[string]string{"link": link, "guest": s.guestBearer(code, rm.CreationTime, meta.Gen, time.Now().Add(GuestTTL))})
 }
