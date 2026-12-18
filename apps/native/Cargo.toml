@@ -16,19 +16,22 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 anyhow = "1"
+cpal = "0.18"
 futures = "0.3"
 gpui-kit = "1.0.0"
 # Sem a feature wayland o GPUI no Linux sobe sem janela nenhuma, calado. O gpui-kit só liga o x11.
 gpui_platform = { version = "0.3.0", features = ["wayland"] }
 image = { version = "0.25", default-features = false }
 livekit = { version = "0.14.0", features = ["rustls-tls-native-roots"] }
+# Já vem com o livekit: aqui só para dar nome ao erro de entrada recusada.
+livekit-signaling = "0.4.2"
 log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smallvec = "1"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
