@@ -369,7 +369,7 @@ impl Peep {
     fn set_noise(&mut self, noise: Noise, cx: &mut Context<Self>) {
         self.config.noise = noise;
         if let Some(session) = self.session() {
-            session.set_denoise(noise != Noise::Off);
+            session.set_denoise(noise == Noise::Light);
         }
         self.save_soon(cx);
         cx.notify();
@@ -437,7 +437,12 @@ impl Peep {
                         for input in [&settings.address, &settings.key] {
                             input.update(cx, |input, cx| input.set_value("", window, cx));
                         }
+                        // O atual com chave nova: a consulta das salas passa a usar a nova.
+                        let current = crate::config::same(&url, &this.config.api_url);
                         this.config.add_server(url, key, &server.name);
+                        if current {
+                            this.poll(cx);
+                        }
                         this.save_soon(cx);
                     }
                     Err(api::Error::Key) => settings.error = Some("Chave recusada"),

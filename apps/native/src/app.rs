@@ -352,7 +352,7 @@ impl Peep {
     }
 
     /// Consulta as salas a cada 5 s, como o admin faz. Trocar de servidor troca a consulta.
-    fn poll(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
         let (base, secret) = (
             self.config.api_url.clone(),
             self.config.invite_secret.clone(),
@@ -642,7 +642,7 @@ impl Peep {
             deafened: self.config.deafened,
             mic: MicSource::Device(self.config.mic.clone()),
             output: self.config.output.clone(),
-            denoise: self.config.noise != config::Noise::Off,
+            denoise: self.config.noise == config::Noise::Light,
             camera: self.config.camera.clone(),
             volumes: self.saved_volumes(false),
             stream_volumes: self.saved_volumes(true),

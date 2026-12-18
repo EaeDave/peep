@@ -108,7 +108,8 @@ impl Peep {
             for (url, label, current) in &saved {
                 let (peep, url) = (peep.clone(), url.clone());
                 menu = menu.item(
-                    PopupMenuItem::new(label.clone())
+                    // O nome vem do servidor e pode repetir: o endereço desempata.
+                    PopupMenuItem::new(format!("{label} · {}", crate::config::host(&url)))
                         .checked(*current)
                         .on_click(move |_, _: &mut Window, cx: &mut App| {
                             peep.update(cx, |this, cx| this.switch_server(&url, cx))

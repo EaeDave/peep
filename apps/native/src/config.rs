@@ -124,12 +124,12 @@ impl Default for Config {
 }
 
 /// O mesmo servidor, digitado de jeitos diferentes.
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     normalize_url(a).eq_ignore_ascii_case(&normalize_url(b))
 }
 
 /// O endereço sem o protocolo, para mostrar.
-fn host(url: &str) -> &str {
+pub fn host(url: &str) -> &str {
     url.split_once("://").map_or(url, |(_, host)| host)
 }
 
