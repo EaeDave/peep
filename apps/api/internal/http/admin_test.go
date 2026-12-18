@@ -10,12 +10,21 @@ import (
 	"peep/api/internal/rooms"
 )
 
-func adminServer(user, pass string) *Server {
-	return New(Config{APISecret: "lk-secret", InviteSecret: "inv", AdminUser: user, AdminPassword: pass}, rooms.NewStore(), nil, nil)
+func newStore(t *testing.T) *rooms.Store {
+	t.Helper()
+	s, err := rooms.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func adminServer(t *testing.T, user, pass string) *Server {
+	return New(Config{APISecret: "lk-secret", InviteSecret: "inv", AdminUser: user, AdminPassword: pass}, newStore(t), nil, nil)
 }
 
 func TestAdminToken(t *testing.T) {
-	s := adminServer("admin", "pw")
+	s := adminServer(t, "admin", "pw")
 	now := time.Now()
 	tok := s.signAdmin(now.Add(time.Hour))
 	if !s.validAdmin(tok, now) {
@@ -33,13 +42,13 @@ func TestAdminToken(t *testing.T) {
 		t.Error("garbage accepted")
 	}
 	// Changing the password revokes existing tokens.
-	if adminServer("admin", "new").validAdmin(tok, now) {
+	if adminServer(t, "admin", "new").validAdmin(tok, now) {
 		t.Error("token survived password change")
 	}
 }
 
 func TestAdminLogin(t *testing.T) {
-	h := adminServer("admin", "pw").Handler()
+	h := adminServer(t, "admin", "pw").Handler()
 	login := func(body string) int {
 		r := httptest.NewRequest("POST", "/admin/login", strings.NewReader(body))
 		r.RemoteAddr = "1.2.3.4:5"
@@ -71,7 +80,7 @@ func TestAdminLogin(t *testing.T) {
 }
 
 func TestAdminDisabledWithoutCredentials(t *testing.T) {
-	h := adminServer("admin", "").Handler()
+	h := adminServer(t, "admin", "").Handler()
 	r := httptest.NewRequest("POST", "/admin/login", strings.NewReader(`{"user":"admin","password":""}`))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)

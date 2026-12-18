@@ -1,7 +1,10 @@
 package rooms
 
 import (
+	"errors"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,9 +29,18 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+func newStore(t *testing.T, dir string) *Store {
+	t.Helper()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestCreateFormatAndRoundTrip(t *testing.T) {
 	re := regexp.MustCompile(`^[` + Alphabet + `]{3}-[` + Alphabet + `]{3}$`)
-	s := NewStore()
+	s := newStore(t, t.TempDir())
 	now := time.Now()
 	for range 1000 {
 		c, exp := s.Create(now)
@@ -47,8 +59,71 @@ func TestCreateFormatAndRoundTrip(t *testing.T) {
 	}
 }
 
+// Fixed rooms are named, persisted in creation order and immune to expiry.
+func TestFixedRooms(t *testing.T) {
+	dir := t.TempDir()
+	s := newStore(t, dir)
+	t0 := time.Now()
+	geral, err := s.AddFixed("  Geral ", t0)
+	if err != nil || geral.Name != "Geral" {
+		t.Fatalf("add: %+v %v", geral, err)
+	}
+	if n, ok := Normalize(geral.Code); !ok || n != geral.Code {
+		t.Fatalf("bad code %q", geral.Code)
+	}
+	jogos, err := s.AddFixed("Jogos", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddFixed("gERAL", t0); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("duplicate ignoring case: %v", err)
+	}
+	for _, bad := range []string{"", "   ", strings.Repeat("ã", 33), "a\nb"} {
+		if _, err := s.AddFixed(bad, t0); !errors.Is(err, ErrBadName) {
+			t.Errorf("name %q: %v", bad, err)
+		}
+	}
+	if _, err := s.AddFixed(strings.Repeat("ã", 32), t0); err != nil {
+		t.Errorf("32 characters rejected: %v", err)
+	}
+
+	// Never joined, long past every limit: still there.
+	late := t0.Add(MaxAge + time.Hour)
+	if removed := s.Sweep(late, nil); len(removed) != 0 {
+		t.Fatalf("sweep removed fixed rooms: %v", removed)
+	}
+	if !s.Exists(geral.Code, late) {
+		t.Fatal("fixed room does not exist")
+	}
+	s.Delete(geral.Code) // admin close / room_finished must not remove it
+	if !s.Exists(geral.Code, late) {
+		t.Fatal("Delete removed a fixed room")
+	}
+
+	// A new process loading the same dir sees the same rooms, same order.
+	s = newStore(t, dir)
+	if got := s.Fixed(); len(got) != 3 || got[0].Code != geral.Code || got[0].Name != "Geral" || got[1].Code != jogos.Code {
+		t.Fatalf("reloaded: %+v", got)
+	}
+	if ok, err := s.RemoveFixed(geral.Code); !ok || err != nil {
+		t.Fatalf("remove: %v %v", ok, err)
+	}
+	if ok, _ := s.RemoveFixed(geral.Code); ok {
+		t.Error("removed twice")
+	}
+	if s.Exists(geral.Code, late) {
+		t.Error("removed room still exists")
+	}
+	if got := newStore(t, dir).Fixed(); len(got) != 2 || got[0].Code != jogos.Code {
+		t.Fatalf("removal not persisted: %+v", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*")); len(left) != 1 {
+		t.Errorf("temp files left behind: %v", left)
+	}
+}
+
 func TestSweep(t *testing.T) {
-	s := NewStore()
+	s := newStore(t, t.TempDir())
 	t0 := time.Now()
 	live, _ := s.Create(t0)
 	idle, _ := s.Create(t0)

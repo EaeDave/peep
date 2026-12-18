@@ -12,7 +12,6 @@ import (
 	"github.com/livekit/protocol/livekit"
 
 	"peep/api/internal/chat"
-	"peep/api/internal/rooms"
 )
 
 type sentLK struct {
@@ -27,7 +26,7 @@ func (f *sentLK) SendData(_ context.Context, req *livekit.SendDataRequest) (*liv
 
 // Upload → message → broadcast → history → file served inline, safely, with Range.
 func TestChatFlow(t *testing.T) {
-	store := rooms.NewStore()
+	store := newStore(t)
 	code, _ := store.Create(time.Now())
 	chats, err := chat.New(t.TempDir())
 	if err != nil {

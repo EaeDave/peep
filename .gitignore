@@ -10,3 +10,4 @@ target/
 apps/desktop/src-tauri/gen/
 .codegraph/
 apps/quickshell/server-defaults.json
+apps/api/data/

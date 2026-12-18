@@ -82,7 +82,10 @@ func (s *Server) livekitWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		text = fmt.Sprintf("👤 %s %s sala %s.", name, verb, code)
 	case "room_finished":
-		text = fmt.Sprintf("🔴 Sala %s encerrada.", code)
+		// A fixed room goes on existing: nothing closed, only its chat ends with the call.
+		if !s.store.IsFixed(code) {
+			text = fmt.Sprintf("🔴 Sala %s encerrada.", code)
+		}
 	default:
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -100,12 +103,15 @@ func (s *Server) livekitWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if err := s.notifyDiscord(r.Context(), text); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
+	if text != "" {
+		if err := s.notifyDiscord(r.Context(), text); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
 	}
 	if event.Event == "room_finished" {
 		s.store.Delete(code)
+		s.chat.Delete(code)
 	}
 	if s.discord.seen == nil {
 		s.discord.seen = make(map[string]time.Time)

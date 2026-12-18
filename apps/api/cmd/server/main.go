@@ -36,6 +36,7 @@ func main() {
 		APISecret:    mustEnv("LIVEKIT_API_SECRET"),
 		InviteSecret: mustEnv("INVITE_SECRET"),
 		PublicWSURL:  mustEnv("PUBLIC_LIVEKIT_WS_URL"),
+		ServerName:   os.Getenv("SERVER_NAME"),
 		// Tauri origins are always allowed (Windows client).
 		AllowedOrigins:    []string{"tauri://localhost", "http://tauri.localhost"},
 		AdminUser:         os.Getenv("ADMIN_USER"),
@@ -59,7 +60,16 @@ func main() {
 		slog.Error("chat dir", "err", err)
 		os.Exit(1)
 	}
-	srv := apihttp.New(cfg, rooms.NewStore(), lk, chats)
+	dataDir := os.Getenv("DATA_DIR")
+	if dataDir == "" {
+		dataDir = "data"
+	}
+	store, err := rooms.NewStore(dataDir)
+	if err != nil {
+		slog.Error("data dir", "err", err)
+		os.Exit(1)
+	}
+	srv := apihttp.New(cfg, store, lk, chats)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

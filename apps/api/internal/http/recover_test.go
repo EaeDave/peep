@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,9 +18,27 @@ import (
 // fakeLK knows a fixed set of live rooms; down simulates LiveKit being unreachable.
 type fakeLK struct {
 	LiveKit
-	live  map[string]int64 // name -> creation unix time
-	down  bool
-	calls int
+	live    map[string]int64 // name -> creation unix time
+	people  map[string][]*livekit.ParticipantInfo
+	deleted []string
+	down    bool
+	calls   int
+}
+
+func (f *fakeLK) ListParticipants(_ context.Context, req *livekit.ListParticipantsRequest) (*livekit.ListParticipantsResponse, error) {
+	if f.down {
+		return nil, errors.New("connection refused")
+	}
+	return &livekit.ListParticipantsResponse{Participants: f.people[req.Room]}, nil
+}
+
+func (f *fakeLK) DeleteRoom(_ context.Context, req *livekit.DeleteRoomRequest) (*livekit.DeleteRoomResponse, error) {
+	if f.down {
+		return nil, errors.New("connection refused")
+	}
+	f.deleted = append(f.deleted, req.Room)
+	delete(f.live, req.Room)
+	return &livekit.DeleteRoomResponse{}, nil
 }
 
 func (f *fakeLK) ListRooms(_ context.Context, req *livekit.ListRoomsRequest) (*livekit.ListRoomsResponse, error) {
@@ -28,8 +47,8 @@ func (f *fakeLK) ListRooms(_ context.Context, req *livekit.ListRoomsRequest) (*l
 		return nil, errors.New("connection refused")
 	}
 	out := &livekit.ListRoomsResponse{}
-	for _, n := range req.Names {
-		if t, ok := f.live[n]; ok {
+	for n, t := range f.live {
+		if len(req.Names) == 0 || slices.Contains(req.Names, n) {
 			out.Rooms = append(out.Rooms, &livekit.Room{Name: n, CreationTime: t})
 		}
 	}
@@ -48,7 +67,7 @@ func join(h http.Handler, code string) int {
 // newcomers must still get in; unknown rooms stay 404; LiveKit outages are 503.
 func TestJoinRecoversRoomAfterRestart(t *testing.T) {
 	lk := &fakeLK{live: map[string]int64{"GDN-K22": time.Now().Add(-time.Hour).Unix()}}
-	store := rooms.NewStore() // fresh process: no codes in memory
+	store := newStore(t) // fresh process: no codes in memory
 	h := New(Config{APIKey: "k", APISecret: "secretsecretsecretsecretsecret12", InviteSecret: "inv"}, store, lk, nil).Handler()
 
 	if c := join(h, "gdn-k22"); c != http.StatusOK {
@@ -73,7 +92,7 @@ func TestJoinRecoversRoomAfterRestart(t *testing.T) {
 
 // Adopted rooms keep LiveKit's creation time, so the 12 h cap still applies.
 func TestAdoptKeepsCreationTime(t *testing.T) {
-	s := rooms.NewStore()
+	s := newStore(t)
 	now := time.Now()
 	s.Adopt("GDN-K22", now.Add(-rooms.MaxAge), now)
 	if removed := s.Sweep(now.Add(time.Second), map[string]bool{"GDN-K22": true}); len(removed) != 1 {
