@@ -11,6 +11,7 @@ use gpui_kit::{
 
 use super::{BAR, Peep, avatar};
 use crate::api::{Person, Room, Server};
+use crate::room::Feed;
 use crate::theme;
 
 /// Quem está com a tela aberta, na ordem das salas.
@@ -39,7 +40,7 @@ impl Peep {
         let cards: Vec<_> = match &self.server {
             Some(Ok(server)) => live(server)
                 .map(|(room, person)| {
-                    let code = room.code.clone();
+                    let (code, identity) = (room.code.clone(), person.identity.clone());
                     h_flex()
                         .p_3()
                         .gap_3()
@@ -68,12 +69,19 @@ impl Peep {
                                 ),
                         )
                         .child(
-                            Button::new(SharedString::from(format!("entrar-{}", person.identity)))
-                                .outline()
-                                .label("Entrar")
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.enter(code.clone(), cx)),
-                                ),
+                            Button::new(SharedString::from(format!(
+                                "assistir-{}",
+                                person.identity
+                            )))
+                            .primary()
+                            .outline()
+                            .label("Assistir")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.enter(code.clone(), cx);
+                                    this.watch(Some((identity.clone(), Feed::Screen)), cx);
+                                },
+                            )),
                         )
                 })
                 .collect(),

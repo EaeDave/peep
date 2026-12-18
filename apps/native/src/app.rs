@@ -3,19 +3,20 @@
 mod home;
 mod sidebar;
 mod stage;
+mod video;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::motion::{Presence, transition};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _};
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString, Styled as _, Subscription,
-    Task, Window, actions, div, prelude::FluentBuilder as _, px, rgb,
+    AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString,
+    Styled as _, Subscription, Task, Window, actions, div, prelude::FluentBuilder as _, px, rgb,
 };
 
 use crate::api::{self, Person, Server};
@@ -23,8 +24,9 @@ use crate::chat::{Chat, ChatEvent, ChatServer, WIDTH as CHAT_WIDTH};
 use crate::config::{Config, normalize_code};
 use crate::connect::{Connect, ConnectEvent};
 use crate::platform::{self, sounds::Sound};
-use crate::room::{Link, Member, MicSource, Options, Session, Snapshot};
+use crate::room::{Feed, Link, Member, MicSource, Options, Session, Snapshot};
 use crate::theme;
+use video::Video;
 
 /// O que mudou na sala entre duas notícias do motor e merece som (e aviso com a janela fechada).
 #[derive(Debug, PartialEq)]
@@ -78,7 +80,10 @@ fn events(before: Option<&Snapshot>, after: &Snapshot) -> Vec<Event> {
     found
 }
 
-actions!(peep, [ToggleSidebar]);
+actions!(peep, [ToggleSidebar, ToggleFullscreen, Back]);
+
+/// Em tela cheia, os controles somem depois disto sem mexer o mouse.
+const CONTROLS: Duration = Duration::from_secs(2);
 
 const SIDEBAR: Pixels = px(240.);
 const RAIL: Pixels = px(56.);
@@ -155,6 +160,18 @@ impl From<&Member> for Face {
     }
 }
 
+/// O selo de quem transmite a tela. `text` é a cor do fundo em volta.
+fn live_badge(text: Hsla) -> Div {
+    div()
+        .px_1()
+        .rounded(px(4.))
+        .bg(rgb(theme::LIVE))
+        .text_color(text)
+        .text_size(px(10.))
+        .font_bold()
+        .child("AO VIVO")
+}
+
 fn avatar(name: &str, size: Pixels) -> Div {
     div()
         .size(size)
@@ -178,8 +195,13 @@ struct Active {
     session: Option<Session>,
     /// `None` até o motor dar a primeira notícia.
     snapshot: Option<Snapshot>,
-    /// O controle de volume de cada pessoa da sala, pela identidade.
-    sliders: HashMap<String, (Entity<SliderState>, Subscription)>,
+    /// Os controles de volume de cada pessoa da sala, pela identidade: o da voz e, com `true`, o
+    /// do som da tela.
+    sliders: HashMap<(String, bool), (Entity<SliderState>, Subscription)>,
+    /// O vídeo grande do palco. `None` mostra a grade.
+    watching: Option<(String, Feed)>,
+    /// Os vídeos na tela agora: a câmera de quem está com ela ligada e o vídeo do palco.
+    videos: HashMap<(String, Feed), Video>,
     /// Nasce quando a sala conecta: o chat precisa saber quem sou eu nela.
     chat: Option<Entity<Chat>>,
     _chat: Vec<Subscription>,
@@ -207,6 +229,10 @@ pub struct Peep {
     code: Entity<InputState>,
     code_error: Option<&'static str>,
     focus: FocusHandle,
+    /// O último movimento do mouse em tela cheia.
+    moved: Instant,
+    /// Esconde os controles da tela cheia quando o mouse para.
+    _hide: Option<Task<()>>,
     _poll: Option<Task<()>>,
     _creating: Option<Task<()>>,
     _saving: Option<Task<()>>,
@@ -230,6 +256,8 @@ impl Peep {
             code,
             code_error: None,
             focus: cx.focus_handle(),
+            moved: Instant::now(),
+            _hide: None,
             _poll: None,
             _creating: None,
             _saving: None,
@@ -335,8 +363,8 @@ impl Peep {
             |this, _, event: &ConnectEvent, window, cx| {
                 if let ConnectEvent::Connected(config) = event {
                     // Outro servidor, outra chave: a sala aberta era do anterior.
-                    this.room = None;
-                    this.config = config.clone();
+                    this.leave(None, cx);
+                    this.config = (**config).clone();
                     this.save_soon(cx);
                     this.poll(cx);
                 }
@@ -440,9 +468,108 @@ impl Peep {
             chat: None,
             _chat: Vec::new(),
             _data: None,
+            watching: None,
+            videos: HashMap::new(),
             _run: run,
         });
         cx.notify();
+    }
+
+    /// Põe `key` no palco; `None` volta para a grade.
+    fn watch(&mut self, key: Option<(String, Feed)>, cx: &mut Context<Self>) {
+        if let Some(room) = &mut self.room {
+            room.watching = key;
+            cx.notify();
+        }
+    }
+
+    fn video(&self, identity: &str, feed: Feed) -> Option<&Video> {
+        self.room.as_ref()?.videos.get(&(identity.to_owned(), feed))
+    }
+
+    fn video_mut(&mut self, key: &(String, Feed)) -> Option<&mut Video> {
+        self.room.as_mut()?.videos.get_mut(key)
+    }
+
+    /// Abre e solta vídeos conforme o que a sala mostra, e passa a cada um o quadro mais novo.
+    fn sync_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = &mut self.room else {
+            return;
+        };
+        let (Some(session), Some(snapshot)) = (&room.session, &room.snapshot) else {
+            return;
+        };
+        // A grade mostra as 25 primeiras pessoas; a faixa do palco, as mesmas câmeras.
+        let wanted: HashSet<(String, Feed)> = snapshot
+            .members
+            .iter()
+            .take(25)
+            .filter(|member| !member.me && member.camera)
+            .map(|member| (member.identity.clone(), Feed::Camera))
+            .chain(room.watching.clone())
+            .collect();
+        for (_, video) in room.videos.extract_if(|key, _| !wanted.contains(key)) {
+            video.release(window);
+        }
+        for key in wanted {
+            if let std::collections::hash_map::Entry::Vacant(entry) = room.videos.entry(key) {
+                let video = Video::new(session, entry.key().clone(), cx);
+                entry.insert(video);
+            }
+        }
+        for video in room.videos.values_mut() {
+            video.present(window);
+        }
+    }
+
+    fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.toggle_fullscreen();
+        self.moved = Instant::now();
+        cx.notify();
+    }
+
+    /// Esc: sai da tela cheia; fora dela, volta do palco para a grade.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+            cx.notify();
+        } else {
+            self.watch(None, cx);
+        }
+    }
+
+    /// O mouse mexeu: os controles da tela cheia aparecem e somem `CONTROLS` depois do último
+    /// movimento.
+    fn poke(&mut self, cx: &mut Context<Self>) {
+        if !self.controls_shown() {
+            cx.notify();
+        }
+        self.moved = Instant::now();
+        if self._hide.is_some() {
+            return;
+        }
+        self._hide = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(left) =
+                    this.update(cx, |this, _| CONTROLS.saturating_sub(this.moved.elapsed()))
+                else {
+                    return;
+                };
+                if left.is_zero() {
+                    break;
+                }
+                cx.background_executor().timer(left).await;
+            }
+            this.update(cx, |this, cx| {
+                this._hide = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn controls_shown(&self) -> bool {
+        self.moved.elapsed() < CONTROLS
     }
 
     fn options(&self) -> Options {
@@ -450,14 +577,22 @@ impl Peep {
             muted: self.config.muted || self.config.deafened,
             deafened: self.config.deafened,
             mic: MicSource::Default,
-            volumes: self
-                .config
-                .volumes
-                .keys()
-                .chain(&self.config.silenced)
-                .map(|name| (name.clone(), self.config.volume_of(name)))
-                .collect(),
+            volumes: self.saved_volumes(false),
+            stream_volumes: self.saved_volumes(true),
         }
+    }
+
+    fn saved_volumes(&self, stream: bool) -> HashMap<String, f32> {
+        let volumes = if stream {
+            &self.config.stream_volumes
+        } else {
+            &self.config.volumes
+        };
+        volumes
+            .keys()
+            .chain(&self.config.silenced)
+            .map(|name| (name.clone(), self.config.volume_of(name, stream)))
+            .collect()
     }
 
     /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso na janela, se
@@ -466,7 +601,18 @@ impl Peep {
         let was_in = self
             .room
             .take()
-            .and_then(|room| room.snapshot)
+            .and_then(|room| {
+                // A janela pode estar fechada (bandeja): as texturas somem com ela.
+                cx.with_window(cx.entity_id(), |window, _| {
+                    for video in room.videos.into_values() {
+                        video.release(window);
+                    }
+                    if window.is_fullscreen() {
+                        window.toggle_fullscreen();
+                    }
+                });
+                room.snapshot
+            })
             .is_some_and(|snapshot| snapshot.link != Link::Connecting);
         if was_in {
             platform::sounds::play(Sound::SelfLeave);
@@ -550,37 +696,72 @@ impl Peep {
             return;
         };
         room.sliders
-            .retain(|identity, _| snapshot.members.iter().any(|m| &m.identity == identity));
-        for member in snapshot.members.iter().filter(|member| !member.me) {
-            // O volume salvo é por nome: quem entra de novo volta com o volume que tinha.
-            let wanted = self.config.volume_of(&member.name);
-            if let Some(session) = &room.session
-                && (member.volume - wanted).abs() > 0.005
-            {
-                session.set_volume(&member.identity, wanted);
+            .retain(|(identity, _), _| snapshot.members.iter().any(|m| &m.identity == identity));
+        // Quem parou de transmitir, desligou a câmera ou saiu deixa o palco. Antes de conectar a
+        // pessoa ainda pode não estar na lista: quem veio do Assistir do Início espera.
+        if let Some((identity, feed)) = &room.watching {
+            let member = snapshot.members.iter().find(|m| &m.identity == identity);
+            let gone = match member {
+                Some(member) => match feed {
+                    Feed::Screen => !member.screen,
+                    Feed::Camera => !member.camera,
+                },
+                None => snapshot.link == Link::Connected,
+            };
+            if gone {
+                room.watching = None;
             }
-            room.sliders
-                .entry(member.identity.clone())
-                .or_insert_with(|| {
-                    let percent =
-                        self.config.volumes.get(&member.name).copied().unwrap_or(1.) * 100.;
-                    let slider = cx.new(|_| {
-                        SliderState::new()
-                            .min(0.)
-                            .max(200.)
-                            .step(1.)
-                            .default_value(percent)
+        }
+        for member in snapshot.members.iter().filter(|member| !member.me) {
+            for stream in [false, true] {
+                // O volume salvo é por nome: quem entra de novo volta com o volume que tinha.
+                let wanted = self.config.volume_of(&member.name, stream);
+                let current = if stream {
+                    member.stream_volume
+                } else {
+                    member.volume
+                };
+                if let Some(session) = &room.session
+                    && (current - wanted).abs() > 0.005
+                {
+                    if stream {
+                        session.set_stream_volume(&member.identity, wanted);
+                    } else {
+                        session.set_volume(&member.identity, wanted);
+                    }
+                }
+                let saved = if stream {
+                    &self.config.stream_volumes
+                } else {
+                    &self.config.volumes
+                };
+                room.sliders
+                    .entry((member.identity.clone(), stream))
+                    .or_insert_with(|| {
+                        let percent = saved.get(&member.name).copied().unwrap_or(1.) * 100.;
+                        let slider = cx.new(|_| {
+                            SliderState::new()
+                                .min(0.)
+                                .max(200.)
+                                .step(1.)
+                                .default_value(percent)
+                        });
+                        let (identity, name) = (member.identity.clone(), member.name.clone());
+                        let events =
+                            cx.subscribe(&slider, move |this, _, event: &SliderEvent, cx| {
+                                let (SliderEvent::Change(value) | SliderEvent::Release(value)) =
+                                    event;
+                                let volumes = if stream {
+                                    &mut this.config.stream_volumes
+                                } else {
+                                    &mut this.config.volumes
+                                };
+                                volumes.insert(name.clone(), value.start() / 100.);
+                                this.push_volume(&identity, &name, cx);
+                            });
+                        (slider, events)
                     });
-                    let (identity, name) = (member.identity.clone(), member.name.clone());
-                    let events = cx.subscribe(&slider, move |this, _, event: &SliderEvent, cx| {
-                        let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-                        this.config
-                            .volumes
-                            .insert(name.clone(), value.start() / 100.);
-                        this.push_volume(&identity, &name, cx);
-                    });
-                    (slider, events)
-                });
+            }
         }
         room.snapshot = Some(snapshot);
         cx.notify();
@@ -624,10 +805,11 @@ impl Peep {
         room.chat = Some(chat);
     }
 
-    /// Manda ao motor o volume de `name` como está na configuração, e guarda.
+    /// Manda ao motor os volumes de `name` como estão na configuração, e guarda.
     fn push_volume(&mut self, identity: &str, name: &str, cx: &mut Context<Self>) {
         if let Some(session) = self.room.as_ref().and_then(|room| room.session.as_ref()) {
-            session.set_volume(identity, self.config.volume_of(name));
+            session.set_volume(identity, self.config.volume_of(name, false));
+            session.set_stream_volume(identity, self.config.volume_of(name, true));
         }
         self.save_soon(cx);
         cx.notify();
@@ -724,8 +906,16 @@ impl Drop for Peep {
 
 impl Render for Peep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_videos(window, cx);
+        // O campo do Início e o botão Assistir somem ao entrar na sala e levam o foco junto: sem
+        // foco, F e Esc não chegam à sala.
+        if self.room.is_some() && self.connect.is_none() && !self.focus.contains_focused(window, cx)
+        {
+            window.focus(&self.focus, cx);
+        }
         let motion = theme::motion;
         let viewport = window.viewport_size();
+        let full = window.is_fullscreen() && self.room.is_some() && self.connect.is_none();
         let rail = is_rail(self.collapsed, viewport.width);
         let width = transition(
             "lateral",
@@ -767,7 +957,15 @@ impl Render for Peep {
         let root = div()
             .id("peep")
             .track_focus(&self.focus)
+            // F e Esc só valem com a sala aberta, onde não há campo de texto.
+            .when(self.room.is_some() && self.connect.is_none(), |root| {
+                root.key_context("Sala")
+            })
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| {
+                this.toggle_fullscreen(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
             .size_full()
             .flex()
             .bg(background)
@@ -781,10 +979,14 @@ impl Render for Peep {
                     .child(connect.clone()),
             );
         }
+        if full {
+            return root.child(self.stage(viewport, true, window, cx).size_full());
+        }
         let beside = if overlay { px(0.) } else { chat_width };
         let center = gpui_kit::size(viewport.width - width - beside, viewport.height - BAR);
         let main = if self.room.is_some() {
-            self.stage(center, window, cx).opacity(staged.progress)
+            self.stage(center, false, window, cx)
+                .opacity(staged.progress)
         } else {
             self.home(cx)
                 .opacity(appear.progress * (1. - staged.progress))
@@ -841,6 +1043,8 @@ mod tests {
             speaking: false,
             level: 0.,
             volume: 1.,
+            stream_volume: 1.,
+            screen_size: None,
         };
         Snapshot {
             link,

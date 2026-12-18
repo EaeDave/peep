@@ -20,7 +20,10 @@ pub struct Config {
     pub deafened: bool,
     /// Volume de cada pessoa aqui, de 0 a 2, pelo nome: a identidade muda a cada entrada.
     pub volumes: BTreeMap<String, f32>,
-    /// Quem está silenciado só para mim. O volume escolhido fica guardado em `volumes`.
+    /// O mesmo para o som da tela que cada pessoa transmite.
+    pub stream_volumes: BTreeMap<String, f32>,
+    /// Quem está silenciado só para mim, na voz e no som da tela. Os volumes escolhidos ficam
+    /// guardados.
     pub silenced: Vec<String>,
     /// Chaves que este app não usa (o app atual grava `webUrl`): voltam para o arquivo como vieram.
     #[serde(flatten)]
@@ -88,13 +91,19 @@ pub fn normalize_url(typed: &str) -> String {
 }
 
 impl Config {
-    /// O volume com que `name` deve tocar aqui: 0 se estiver silenciado para mim.
-    pub fn volume_of(&self, name: &str) -> f32 {
+    /// O volume com que a voz de `name` (ou o som da tela, com `stream`) deve tocar aqui: 0 se
+    /// estiver silenciado para mim.
+    pub fn volume_of(&self, name: &str, stream: bool) -> f32 {
+        let volumes = if stream {
+            &self.stream_volumes
+        } else {
+            &self.volumes
+        };
         if self.silenced.iter().any(|silenced| silenced == name) {
             0.
         } else {
             // Arquivo editado à mão não pode pedir volume fora da faixa ao motor.
-            self.volumes
+            volumes
                 .get(name)
                 .copied()
                 .filter(|volume| volume.is_finite())
@@ -147,13 +156,16 @@ mod tests {
     #[test]
     fn silenced_person_plays_at_zero_and_keeps_the_chosen_volume() {
         let mut config = Config::default();
-        assert_eq!(config.volume_of("Ana"), 1.);
+        assert_eq!(config.volume_of("Ana", false), 1.);
         config.volumes.insert("Ana".into(), 0.4);
-        assert_eq!(config.volume_of("Ana"), 0.4);
+        config.stream_volumes.insert("Ana".into(), 1.5);
+        assert_eq!(config.volume_of("Ana", false), 0.4);
+        assert_eq!(config.volume_of("Ana", true), 1.5);
         config.volumes.insert("Léo".into(), 9.);
-        assert_eq!(config.volume_of("Léo"), 2.);
+        assert_eq!(config.volume_of("Léo", false), 2.);
         config.silenced.push("Ana".into());
-        assert_eq!(config.volume_of("Ana"), 0.);
+        assert_eq!(config.volume_of("Ana", false), 0.);
+        assert_eq!(config.volume_of("Ana", true), 0.);
         assert_eq!(config.volumes["Ana"], 0.4);
     }
 

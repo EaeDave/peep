@@ -3,6 +3,12 @@
 //! `peep-eco`: duas sessões na mesma sala. A Ana publica um tom de 440 Hz e a Bia confere o que
 //! chega: a mistura que tocaria no alto-falante vai para a medição no lugar da saída de som.
 //!
+//! No meio, o Caio entra pelo SDK direto transmitindo uma tela com som e uma câmera, e a Bia
+//! confere que só baixa o que assiste, na camada que pede.
+//!
+//! `peep-eco transmissao CÓDIGO`: só o Caio, transmitindo na sala até Ctrl+C, para conferir a
+//! janela.
+//!
 //! `peep-eco real`: uma sessão sozinha com o microfone e a saída de som de verdade. Sozinha na
 //! sala ela não toca nada. Confere que os dispositivos abrem e fecham, e mede processador e
 //! memória com a sessão parada.
@@ -22,9 +28,21 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use room::{Join, Link, Lost, Member, MicSource, Options, Render, Session, Snapshot};
+use livekit::options::{TrackPublishOptions, VideoEncoding};
+use livekit::prelude::{
+    LocalAudioTrack, LocalTrack, LocalVideoTrack, Room, RoomOptions, TrackSource,
+};
+use livekit::webrtc::audio_frame::AudioFrame;
+use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
+use livekit::webrtc::prelude::{
+    I420Buffer, RtcVideoSource, VideoFrame, VideoResolution, VideoRotation,
+};
+use livekit::webrtc::video_source::native::NativeVideoSource;
+use room::{Feed, Join, Link, Lost, Member, MicSource, Options, Render, Session, Snapshot, Watch};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 /// Quanto cada passo pode demorar. O servidor leva até uns 2 s para avisar quem está falando.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -116,6 +134,225 @@ async fn until(
 ) -> bool {
     let found = tokio::time::timeout(LIMIT, snapshot.wait_for(test)).await;
     found.is_ok_and(|found| found.is_ok())
+}
+
+/// Alguém de fora transmitindo: a sala e as tarefas que alimentam as trilhas.
+struct Broadcast {
+    room: Room,
+    feeds: Vec<JoinHandle<()>>,
+}
+
+/// O Caio entra pelo SDK direto e transmite uma tela de 1280x720 a 30 fps (com a camada de
+/// simulcast padrão de tela, a metade), o som dela (um tom de 660 Hz) e uma câmera.
+async fn broadcast(code: &str) -> Result<Broadcast> {
+    let join = join(code, "Caio").await?;
+    let (room, _) = Room::connect(&join.url, &join.token, RoomOptions::default()).await?;
+    let local = room.local_participant();
+    let mut feeds = Vec::new();
+    for (source, name, tint) in [
+        (TrackSource::Screenshare, "tela", (90, 150)),
+        (TrackSource::Camera, "camera", (160, 110)),
+    ] {
+        let video = NativeVideoSource::new(
+            VideoResolution {
+                width: 1280,
+                height: 720,
+            },
+            false,
+        );
+        let track =
+            LocalVideoTrack::create_video_track(name, RtcVideoSource::Native(video.clone()));
+        // Sem isto o SDK escolhe para tela 15 fps ou menos.
+        let options = TrackPublishOptions {
+            source,
+            video_encoding: Some(VideoEncoding {
+                max_bitrate: 1_500_000,
+                max_framerate: 30.0,
+            }),
+            ..Default::default()
+        };
+        local
+            .publish_track(LocalTrack::Video(track), options)
+            .await?;
+        feeds.push(api::RUNTIME.spawn(async move {
+            let mut beat = tokio::time::interval(Duration::from_micros(33_333));
+            let mut n = 0u64;
+            loop {
+                beat.tick().await;
+                n += 1;
+                // Faixas que andam: imagem parada o codificador quase não manda.
+                let mut buffer = I420Buffer::new(1280, 720);
+                let (stride, _, _) = buffer.strides();
+                let (y, u, v) = buffer.data_mut();
+                let ramp: Vec<u8> = (0..1280 + 720)
+                    .map(|x| (x / 4 + n as usize * 3) as u8 | 0x40)
+                    .collect();
+                for (row, line) in y.chunks_mut(stride as usize).enumerate() {
+                    line[..1280].copy_from_slice(&ramp[row..row + 1280]);
+                }
+                u.fill(tint.0);
+                v.fill(tint.1);
+                video.capture_frame(&VideoFrame {
+                    rotation: VideoRotation::VideoRotation0,
+                    timestamp_us: n as i64 * 33_333,
+                    frame_metadata: None,
+                    buffer,
+                });
+            }
+        }));
+    }
+    let sound = NativeAudioSource::new(AudioSourceOptions::default(), RATE as u32, 1, 0);
+    let track =
+        LocalAudioTrack::create_audio_track("som-da-tela", RtcAudioSource::Native(sound.clone()));
+    let options = TrackPublishOptions {
+        source: TrackSource::ScreenshareAudio,
+        ..Default::default()
+    };
+    local
+        .publish_track(LocalTrack::Audio(track), options)
+        .await?;
+    feeds.push(api::RUNTIME.spawn(async move {
+        let step = std::f32::consts::TAU * 660.0 / RATE;
+        let mut phase = 0f32;
+        let mut beat = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            beat.tick().await;
+            let data: Vec<i16> = (0..480)
+                .map(|_| {
+                    phase = (phase + step) % std::f32::consts::TAU;
+                    (phase.sin() * 8000.0) as i16
+                })
+                .collect();
+            let frame = AudioFrame {
+                data: data.into(),
+                sample_rate: RATE as u32,
+                num_channels: 1,
+                samples_per_channel: 480,
+            };
+            sound.capture_frame(&frame).await.ok();
+        }
+    }));
+    Ok(Broadcast { room, feeds })
+}
+
+/// O próximo quadro de `watch` que passa em `test`.
+async fn frame(watch: &Watch, mut test: impl FnMut(u32, u32) -> bool) -> Option<(u32, u32)> {
+    let found = tokio::time::timeout(LIMIT, async {
+        loop {
+            let picture = watch.next().await;
+            let whole = picture.bgra.len() == (picture.width * picture.height * 4) as usize;
+            if whole && test(picture.width, picture.height) {
+                return (picture.width, picture.height);
+            }
+        }
+    });
+    found.await.ok()
+}
+
+/// A Bia assiste o que o Caio transmite: nada desce sem assistir, a tela e o som dela descem
+/// juntos, a camada segue o tamanho pedido, e soltar cancela.
+async fn video(
+    checks: &mut Checks,
+    code: &str,
+    bia: &Session,
+    state: &mut watch::Receiver<Snapshot>,
+    ear: &mut Ear,
+) -> Result<()> {
+    let caio = broadcast(code).await?;
+    let seen = until(state, |s| {
+        named(s, "Caio")
+            .is_some_and(|caio| caio.screen && caio.camera && caio.screen_size == Some((1280, 720)))
+    })
+    .await;
+    let caio_id = named(&state.borrow(), "Caio").map(|caio| caio.identity.clone());
+    checks.check(
+        "Bia vê o Caio transmitindo a tela e a câmera",
+        seen,
+        format!(
+            "tela {:?}",
+            named(&state.borrow(), "Caio").map(|caio| caio.screen_size)
+        ),
+    );
+    let Some(caio_id) = caio_id else {
+        return Ok(());
+    };
+    let level = dbfs(&listen(&mut ear.heard, 1.0).await);
+    checks.check(
+        "sem assistir, o som da tela não desce",
+        level < -60.0,
+        format!("{level:.1} dBFS"),
+    );
+
+    let screen = bia.watch(&caio_id, Feed::Screen);
+    let full = frame(&screen, |width, _| width == 1280).await;
+    let start = (screen.decoded(), std::time::Instant::now());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let fps = (screen.decoded() - start.0) as f64 / start.1.elapsed().as_secs_f64();
+    checks.check(
+        "assistir a tela traz os quadros inteiros",
+        full == Some((1280, 720)) && fps >= 20.0,
+        format!("{full:?}, {fps:.1} fps convertidos (publicados 30)"),
+    );
+    let tone = listen(&mut ear.heard, 1.0).await;
+    let (hz, normal) = (peak(&tone), dbfs(&tone));
+    checks.check(
+        "assistindo, o som da tela chega",
+        (hz - 660.0).abs() <= 4.0 && normal > -40.0,
+        format!("pico em {hz:.0} Hz, {normal:.1} dBFS"),
+    );
+    bia.set_stream_volume(&caio_id, 0.0);
+    let zeroed = until(state, |s| {
+        named(s, "Caio").is_some_and(|caio| caio.stream_volume == 0.0 && caio.volume == 1.0)
+    })
+    .await;
+    let level = dbfs(&listen(&mut ear.heard, 0.5).await);
+    checks.check(
+        "o volume da transmissão cala só o som da tela",
+        zeroed && level < -60.0,
+        format!("{level:.1} dBFS"),
+    );
+    bia.set_stream_volume(&caio_id, 1.0);
+
+    screen.set_size(320, 180);
+    let small = frame(&screen, |width, _| width < 1280).await;
+    checks.check(
+        "num bloco pequeno desce a camada de baixo",
+        small.is_some_and(|(width, _)| width <= 640),
+        format!("{small:?}"),
+    );
+    screen.set_size(1920, 1080);
+    let back = frame(&screen, |width, _| width == 1280).await;
+    checks.check(
+        "no palco volta a camada cheia",
+        back.is_some(),
+        format!("{back:?}"),
+    );
+
+    let camera = bia.watch(&caio_id, Feed::Camera);
+    let seen = frame(&camera, |_, _| true).await;
+    checks.check(
+        "a câmera chega no bloco",
+        seen.is_some(),
+        format!("{seen:?}"),
+    );
+    drop(camera);
+
+    drop(screen);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let level = dbfs(&listen(&mut ear.heard, 0.5).await);
+    checks.check(
+        "soltar a tela para o som dela",
+        level < -60.0,
+        format!("{level:.1} dBFS"),
+    );
+
+    for feed in &caio.feeds {
+        feed.abort();
+    }
+    caio.room.close().await?;
+    let left = until(state, |s| named(s, "Caio").is_none()).await;
+    checks.check("o Caio sai", left, "fora da lista");
+    Ok(())
 }
 
 fn named<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a Member> {
@@ -216,6 +453,7 @@ async fn echo(checks: &mut Checks) -> Result<()> {
         deafened: false,
         mic: MicSource::Tone(hz),
         volumes: HashMap::new(),
+        stream_volumes: HashMap::new(),
     };
     let ana = Session::start(join(&code, "Ana").await?, options(false, 440.0), tap().0);
     let mut ana_state = ana.snapshot();
@@ -401,6 +639,8 @@ async fn echo(checks: &mut Checks) -> Result<()> {
     .await;
     checks.check("Bia deixa de ver a Ana falando", silent, "speaking: false");
 
+    video(checks, &code, &bia, &mut state, &mut ear).await?;
+
     drop(ana);
     let left = until(&mut state, |s| s.members.len() == 1).await;
     let closed = until(&mut ana_state, |s| s.link == Link::Closed(None)).await;
@@ -491,6 +731,7 @@ async fn alone(checks: &mut Checks) -> Result<()> {
         deafened: false,
         mic: MicSource::Default,
         volumes: HashMap::new(),
+        stream_volumes: HashMap::new(),
     };
     let session = Session::join(join(&code, "Sozinho").await?, options);
     let mut state = session.snapshot();
@@ -536,6 +777,7 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
             deafened: false,
             mic: MicSource::Tone(330.0 + 110.0 * turn as f32),
             volumes: HashMap::new(),
+            stream_volumes: HashMap::new(),
         };
         sessions.push(Session::start(join(code, name).await?, options, tap().0));
     }
@@ -552,6 +794,18 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("transmissao") && args.len() == 2 {
+        let shown = api::RUNTIME.block_on(async {
+            let _caio = broadcast(&args[1]).await?;
+            println!("Caio transmitindo na sala {}", args[1]);
+            std::future::pending::<Result<()>>().await
+        });
+        if let Err(error) = shown {
+            eprintln!("erro: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("gente") && args.len() > 2 {
         if let Err(error) = api::RUNTIME.block_on(people(&args[1], &args[2..])) {
             eprintln!("erro: {error:#}");

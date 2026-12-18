@@ -114,13 +114,15 @@ fn limit(sample: f32) -> f32 {
 
 struct Voice {
     identity: String,
+    /// Som de tela transmitida, que tem volume próprio.
+    stream: bool,
     volume: f32,
     queue: VecDeque<i16>,
     /// Falso enquanto a fila enche até a folga, no começo e depois de secar.
     playing: bool,
 }
 
-/// Junta as vozes dos outros no que vai para a saída de som.
+/// Junta as vozes dos outros, e o som das telas assistidas, no que vai para a saída de som.
 #[derive(Default)]
 pub struct Mixer {
     /// Por trilha de áudio.
@@ -132,9 +134,10 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    pub fn add(&mut self, track: String, identity: String, volume: f32) {
+    pub fn add(&mut self, track: String, identity: String, stream: bool, volume: f32) {
         let voice = Voice {
             identity,
+            stream,
             volume,
             queue: VecDeque::new(),
             playing: false,
@@ -146,9 +149,9 @@ impl Mixer {
         self.voices.remove(track);
     }
 
-    pub fn set_volume(&mut self, identity: &str, volume: f32) {
+    pub fn set_volume(&mut self, identity: &str, stream: bool, volume: f32) {
         for voice in self.voices.values_mut() {
-            if voice.identity == identity {
+            if voice.identity == identity && voice.stream == stream {
                 voice.volume = volume;
             }
         }
@@ -298,7 +301,7 @@ mod tests {
     use super::*;
 
     fn voice(mixer: &mut Mixer, track: &str, volume: f32) {
-        mixer.add(track.into(), format!("pessoa-{track}"), volume);
+        mixer.add(track.into(), format!("pessoa-{track}"), false, volume);
     }
 
     /// Empurra `frames` quadros de 10 ms com o valor `sample`.
@@ -328,12 +331,28 @@ mod tests {
                 .all(|&s| (3998..=4000).contains(&s))
         );
 
-        mixer.set_volume("pessoa-a", 0.0);
+        mixer.set_volume("pessoa-a", false, 0.0);
         assert!(
             mixed(&mut mixer)
                 .iter()
                 .all(|&s| (1998..=2000).contains(&s))
         );
+    }
+
+    #[test]
+    fn screen_sound_has_its_own_volume() {
+        let mut mixer = Mixer::default();
+        mixer.add("voz".into(), "ana".into(), false, 1.0);
+        mixer.add("tela".into(), "ana".into(), true, 1.0);
+        mixer.set_volume("ana", true, 0.5);
+        feed(&mut mixer, "voz", 1000, 3);
+        feed(&mut mixer, "tela", 1000, 3);
+        assert!(mixed(&mut mixer).iter().all(|&s| s == 1499));
+
+        mixer.set_volume("ana", false, 0.0);
+        feed(&mut mixer, "voz", 1000, 3);
+        feed(&mut mixer, "tela", 1000, 3);
+        assert!(mixed(&mut mixer).iter().all(|&s| s == 499));
     }
 
     #[test]

@@ -85,6 +85,8 @@ fn main() {
             theme::init(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-b", app::ToggleSidebar, None),
+                KeyBinding::new("f", app::ToggleFullscreen, Some("Sala")),
+                KeyBinding::new("escape", app::Back, Some("Sala")),
                 KeyBinding::new("ctrl-q", Quit, None),
             ]);
             cx.on_action(|_: &Quit, cx| quit(cx));

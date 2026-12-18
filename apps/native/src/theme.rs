@@ -17,8 +17,10 @@ pub const SPEAKING: u32 = 0x2FBF71;
 pub const WARNING: u32 = 0xF0B232;
 /// Fundo de linha e botão sob o mouse.
 pub const HOVER: u32 = 0x383B43;
-/// O fundo mais fundo: atrás dos blocos da sala e do vídeo.
+/// O fundo mais fundo: atrás dos blocos da sala.
 pub const DEEP: u32 = 0x17181C;
+/// Atrás do vídeo do palco: preto puro, como num player.
+pub const BLACK: u32 = 0x000000;
 /// Bloco, campo e cartão.
 pub const SURFACE: u32 = 0x2F3239;
 

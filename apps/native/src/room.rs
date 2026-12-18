@@ -7,7 +7,10 @@
 mod audio;
 #[path = "room/device.rs"]
 mod device;
+#[path = "room/video.rs"]
+mod video;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,9 +19,10 @@ use futures::StreamExt as _;
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::{
     LocalAudioTrack, LocalTrack, Participant, RemoteAudioTrack, RemoteTrack, Room, RoomError,
-    RoomEvent, RoomOptions, TrackSource,
+    RoomEvent, RoomOptions, TrackDimension, TrackSource,
 };
 use livekit::rtc_engine::EngineError;
+use livekit::track::VideoQuality;
 use livekit::webrtc::audio_source::RtcAudioSource;
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
 use livekit::{DataPacket, DisconnectReason};
@@ -28,6 +32,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use self::audio::{Audio, FRAME, RATE, Tone};
+use self::video::{Decoder, Slot};
+pub use self::video::{Feed, Picture};
 use crate::api::RUNTIME;
 
 /// O que a room-api devolve em `POST /rooms/{code}/join`.
@@ -54,6 +60,8 @@ pub struct Options {
     /// Volumes salvos, pelo nome da pessoa: valem desde o primeiro som de quem entra, antes de a
     /// janela ter a chance de mandar `set_volume`.
     pub volumes: HashMap<String, f32>,
+    /// O mesmo para o som da tela que cada um transmite.
+    pub stream_volumes: HashMap<String, f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +88,10 @@ pub struct Member {
     pub level: f32,
     /// Volume com que esta pessoa toca aqui, de 0 a 2 (1 é o normal). Não vale para `me`.
     pub volume: f32,
+    /// O mesmo para o som da tela que ela transmite.
+    pub stream_volume: f32,
+    /// Largura e altura da tela transmitida, quando quem transmite informa.
+    pub screen_size: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +122,11 @@ enum Command {
     Muted(bool),
     Deafened(bool),
     Volume(String, f32),
+    StreamVolume(String, f32),
+    Watch(String, Feed, Arc<Slot>),
+    /// Leva junto o `Slot` de quem soltou: um `Watch` novo da mesma pessoa pode ter chegado antes.
+    Unwatch(String, Feed, Arc<Slot>),
+    Size(String, Feed, (u32, u32)),
     Publish(Vec<u8>, Option<String>),
 }
 
@@ -154,6 +171,7 @@ impl Session {
         RUNTIME.spawn(async move {
             let mut engine = Engine::new(state, &options);
             engine.saved = options.volumes;
+            engine.saved_streams = options.stream_volumes;
             let reason = engine.run(join, options.mic, play, inbox, outbox).await;
             engine.state.send_modify(|snapshot| {
                 snapshot.link = Link::Closed(reason);
@@ -192,11 +210,86 @@ impl Session {
             .ok();
     }
 
+    /// Volume com que o som da tela de `identity` toca aqui, de 0 a 2.
+    pub fn set_stream_volume(&self, identity: &str, volume: f32) {
+        let volume = volume.clamp(0.0, 2.0);
+        self.commands
+            .send(Command::StreamVolume(identity.to_owned(), volume))
+            .ok();
+    }
+
+    /// Começa a baixar a tela (com o som dela) ou a câmera de `identity`. Só o que alguém assiste
+    /// é baixado: soltar o `Watch` cancela.
+    pub fn watch(&self, identity: &str, feed: Feed) -> Watch {
+        let slot = Arc::new(Slot::default());
+        self.commands
+            .send(Command::Watch(identity.to_owned(), feed, slot.clone()))
+            .ok();
+        Watch {
+            identity: identity.to_owned(),
+            feed,
+            slot,
+            size: Cell::default(),
+            commands: self.commands.clone(),
+        }
+    }
+
     /// Manda `payload` para a sala inteira, com entrega garantida. Não espera o envio: uma falha
     /// só vai para o log.
     pub fn publish(&self, payload: Vec<u8>, topic: Option<String>) {
         self.commands.send(Command::Publish(payload, topic)).ok();
     }
+}
+
+/// Um vídeo que a janela mostra. Soltar cancela a assinatura.
+pub struct Watch {
+    identity: String,
+    feed: Feed,
+    slot: Arc<Slot>,
+    size: Cell<(u32, u32)>,
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl Watch {
+    /// Em quantos pixels da tela o vídeo aparece: escolhe a camada do simulcast.
+    pub fn set_size(&self, width: u32, height: u32) {
+        if self.size.replace((width, height)) != (width, height) {
+            let command = Command::Size(self.identity.clone(), self.feed, (width, height));
+            self.commands.send(command).ok();
+        }
+    }
+
+    /// O quadro mais novo, assim que houver um que ainda não foi pego.
+    pub async fn next(&self) -> Picture {
+        self.slot.take().await
+    }
+
+    /// Quadros convertidos até agora, inclusive os que ninguém pegou.
+    pub fn decoded(&self) -> u64 {
+        self.slot.decoded.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let command = Command::Unwatch(
+            std::mem::take(&mut self.identity),
+            self.feed,
+            self.slot.clone(),
+        );
+        self.commands.send(command).ok();
+    }
+}
+
+/// O lado do motor de um `Watch`.
+struct Watching {
+    slot: Arc<Slot>,
+    /// `(0, 0)` até a janela dizer.
+    size: (u32, u32),
+    /// A última camada pedida ao servidor.
+    quality: Option<VideoQuality>,
+    /// Enquanto a trilha está assinada.
+    decoder: Option<Decoder>,
 }
 
 /// De quanto em quanto tempo o `Snapshot` pode mudar: 20 vezes por segundo.
@@ -241,6 +334,11 @@ struct Engine {
     volumes: HashMap<String, f32>,
     /// Os volumes salvos, pelo nome, para quem a janela ainda não ajustou.
     saved: HashMap<String, f32>,
+    /// Os dois de cima, para o som das telas.
+    stream_volumes: HashMap<String, f32>,
+    saved_streams: HashMap<String, f32>,
+    /// O que a janela está mostrando, por pessoa e vídeo.
+    watching: HashMap<(String, Feed), Watching>,
 }
 
 impl Engine {
@@ -257,16 +355,25 @@ impl Engine {
             track,
             volumes: HashMap::new(),
             saved: HashMap::new(),
+            stream_volumes: HashMap::new(),
+            saved_streams: HashMap::new(),
+            watching: HashMap::new(),
         };
         engine.sync_mic();
         engine
     }
 
-    /// O volume de uma pessoa: o que a janela pediu, senão o salvo pelo nome, senão o normal.
-    fn volume_of(&self, identity: &str, name: &str) -> f32 {
-        self.volumes
+    /// O volume da voz (ou do som da tela, com `stream`) de uma pessoa: o que a janela pediu,
+    /// senão o salvo pelo nome, senão o normal.
+    fn volume_of(&self, identity: &str, name: &str, stream: bool) -> f32 {
+        let (asked, saved) = if stream {
+            (&self.stream_volumes, &self.saved_streams)
+        } else {
+            (&self.volumes, &self.saved)
+        };
+        asked
             .get(identity)
-            .or_else(|| self.saved.get(name))
+            .or_else(|| saved.get(name))
             .copied()
             .unwrap_or(1.0)
     }
@@ -304,8 +411,44 @@ impl Engine {
                     .mixer
                     .lock()
                     .unwrap()
-                    .set_volume(&identity, volume);
+                    .set_volume(&identity, false, volume);
                 self.volumes.insert(identity, volume);
+                return;
+            }
+            Command::StreamVolume(identity, volume) => {
+                self.audio
+                    .mixer
+                    .lock()
+                    .unwrap()
+                    .set_volume(&identity, true, volume);
+                self.stream_volumes.insert(identity, volume);
+                return;
+            }
+            Command::Watch(identity, feed, slot) => {
+                let watching = Watching {
+                    slot,
+                    size: (0, 0),
+                    quality: None,
+                    decoder: None,
+                };
+                self.watching.insert((identity, feed), watching);
+                return;
+            }
+            Command::Unwatch(identity, feed, slot) => {
+                let key = (identity, feed);
+                if self
+                    .watching
+                    .get(&key)
+                    .is_some_and(|watching| Arc::ptr_eq(&watching.slot, &slot))
+                {
+                    self.watching.remove(&key);
+                }
+                return;
+            }
+            Command::Size(identity, feed, size) => {
+                if let Some(watching) = self.watching.get_mut(&(identity, feed)) {
+                    watching.size = size;
+                }
                 return;
             }
             // Na sala, `live` manda antes de chegar aqui.
@@ -327,7 +470,11 @@ impl Engine {
         mut commands: mpsc::UnboundedReceiver<Command>,
         data: mpsc::UnboundedSender<Data>,
     ) -> Option<String> {
-        let connect = Room::connect(&join.url, &join.token, RoomOptions::default());
+        let mut options = RoomOptions::default();
+        // Vídeo só de quem a janela mostra: `reconcile` assina o resto à mão.
+        options.auto_subscribe = false;
+        options.dynacast = true;
+        let connect = Room::connect(&join.url, &join.token, options);
         tokio::pin!(connect);
         let (room, events) = loop {
             tokio::select! {
@@ -362,6 +509,7 @@ impl Engine {
         // A lista antes do "conectado": a janela não pode ver a sala conectada e vazia, senão
         // quem já estava toca o som de quem entra.
         let mut levels = HashMap::new();
+        self.reconcile(room);
         self.refresh(room, &mut levels);
         self.state
             .send_modify(|snapshot| snapshot.link = Link::Connected);
@@ -406,7 +554,10 @@ impl Engine {
         let published = loop {
             tokio::select! {
                 published = &mut publish => break published,
-                command = commands.recv() => self.apply(command?),
+                command = commands.recv() => {
+                    self.apply(command?);
+                    self.reconcile(room);
+                }
             }
         };
         if let Err(error) = published {
@@ -437,7 +588,10 @@ impl Engine {
                         });
                         continue;
                     }
-                    command => self.apply(command),
+                    command => {
+                        self.apply(command);
+                        self.reconcile(room);
+                    }
                 },
                 Some(_) = sending.join_next(), if !sending.is_empty() => continue,
                 event = events.recv() => match event {
@@ -449,21 +603,34 @@ impl Engine {
                     Some(RoomEvent::Reconnected) => self
                         .state
                         .send_modify(|snapshot| snapshot.link = Link::Connected),
-                    // Só a voz. O áudio de tela compartilhada ainda não toca.
+                    Some(RoomEvent::TrackPublished { .. }) => self.reconcile(room),
+                    // Voz ou som de tela: só esses dois são assinados.
                     Some(RoomEvent::TrackSubscribed {
                         track: RemoteTrack::Audio(track),
                         publication,
                         participant,
-                    }) if publication.source() == TrackSource::Microphone => {
+                    }) => {
+                        let stream = publication.source() == TrackSource::ScreenshareAudio;
                         let identity = participant.identity().to_string();
-                        let volume = self.volume_of(&identity, &participant.name());
+                        let volume = self.volume_of(&identity, &participant.name(), stream);
                         let key = track.sid().to_string();
-                        self.audio.mixer.lock().unwrap().add(key, identity, volume);
+                        self.audio.mixer.lock().unwrap().add(key, identity, stream, volume);
                         voices.insert(track.sid(), Listener::new(self.audio.clone(), &track));
                     }
-                    Some(RoomEvent::TrackUnsubscribed { track, .. }) => {
+                    Some(RoomEvent::TrackSubscribed { track: RemoteTrack::Video(_), .. }) => {
+                        self.reconcile(room)
+                    }
+                    Some(RoomEvent::TrackUnsubscribed { track, publication, participant }) => {
                         voices.remove(&track.sid());
                         self.audio.mixer.lock().unwrap().remove(track.sid().as_str());
+                        let feed = Feed::of(publication.source());
+                        let key = feed.map(|feed| (participant.identity().to_string(), feed));
+                        if let Some(watching) = key.and_then(|key| self.watching.get_mut(&key)) {
+                            watching.decoder = None;
+                        }
+                        // Um aviso atrasado de uma assinatura anterior: a trilha que já voltou
+                        // ganha decodificador de novo.
+                        self.reconcile(room);
                     }
                     Some(RoomEvent::DataReceived { payload, topic, participant, .. }) => {
                         let from = participant.map(|participant| participant.identity().to_string());
@@ -506,12 +673,56 @@ impl Engine {
         }
     }
 
+    /// Assina a voz de todos, e a tela, o som dela e a câmera só de quem a janela mostra. Começa a
+    /// decodificar o que acabou de ser assinado e pede a camada do tamanho em que aparece.
+    fn reconcile(&mut self, room: &Room) {
+        for participant in room.remote_participants().into_values() {
+            let identity = participant.identity().to_string();
+            for publication in participant.track_publications().into_values() {
+                let source = publication.source();
+                let feed = Feed::of(source);
+                let shown = |feed| self.watching.contains_key(&(identity.clone(), feed));
+                let wanted = match source {
+                    TrackSource::Microphone => true,
+                    TrackSource::ScreenshareAudio => shown(Feed::Screen),
+                    _ => feed.is_some_and(shown),
+                };
+                if publication.is_desired() != wanted {
+                    publication.set_subscribed(wanted);
+                }
+                let Some(watching) =
+                    feed.and_then(|feed| self.watching.get_mut(&(identity.clone(), feed)))
+                else {
+                    continue;
+                };
+                if watching.decoder.is_none()
+                    && let Some(RemoteTrack::Video(track)) = publication.track()
+                {
+                    watching.decoder = Some(Decoder::new(&track, watching.slot.clone()));
+                }
+                if watching.size != (0, 0) && publication.simulcasted() {
+                    let TrackDimension(width, height) = publication.dimension();
+                    let quality = video::quality(watching.size, (width, height));
+                    if watching.quality != Some(quality) {
+                        publication.set_video_quality(quality);
+                        watching.quality = Some(quality);
+                    }
+                }
+            }
+        }
+    }
+
     /// Refaz a lista de pessoas. Devolve se algum nível de voz ainda está se mexendo.
     fn refresh(&self, room: &Room, levels: &mut HashMap<String, f32>) -> bool {
         let local = room.local_participant();
         let mut members = vec![(
             local.joined_at(),
-            member(&Participant::Local(local), true, self.audio.voice(), 1.0),
+            member(
+                &Participant::Local(local),
+                true,
+                self.audio.voice(),
+                (1.0, 1.0),
+            ),
         )];
         let before = std::mem::take(levels);
         for (identity, participant) in room.remote_participants() {
@@ -525,14 +736,18 @@ impl Engine {
             };
             let level = before.get(&identity).copied().unwrap_or(0.0);
             let level = audio::smooth(level, target, TICK.as_secs_f32());
-            let volume = self.volume_of(&identity, &participant.name());
+            let name = participant.name();
+            let volumes = (
+                self.volume_of(&identity, &name, false),
+                self.volume_of(&identity, &name, true),
+            );
             members.push((
                 participant.joined_at(),
                 member(
                     &Participant::Remote(participant),
                     false,
                     (level, speaking),
-                    volume,
+                    volumes,
                 ),
             ));
             if level > 0.0 {
@@ -552,13 +767,17 @@ impl Engine {
     }
 }
 
-fn member(participant: &Participant, me: bool, voice: (f32, bool), volume: f32) -> Member {
+/// `volumes` são o da voz e o do som da tela.
+fn member(participant: &Participant, me: bool, voice: (f32, bool), volumes: (f32, f32)) -> Member {
     let publications = participant.track_publications();
     let live = |source| {
         publications
             .values()
             .any(|publication| publication.source() == source && !publication.is_muted())
     };
+    let screen = publications
+        .values()
+        .find(|publication| publication.source() == TrackSource::Screenshare);
     let identity = participant.identity().to_string();
     let name = participant.name();
     Member {
@@ -571,13 +790,16 @@ fn member(participant: &Participant, me: bool, voice: (f32, bool), volume: f32) 
         me,
         mic: live(TrackSource::Microphone),
         camera: live(TrackSource::Camera),
-        screen: publications
-            .values()
-            .any(|publication| publication.source() == TrackSource::Screenshare),
+        screen: screen.is_some(),
+        screen_size: screen
+            .map(|screen| screen.dimension())
+            .filter(|TrackDimension(width, _)| *width > 0)
+            .map(|TrackDimension(width, height)| (width, height)),
         speaking: voice.1,
         // Em centésimos: diferença menor que isso não vale redesenhar.
         level: (voice.0 * 100.0).round() / 100.0,
-        volume,
+        volume: volumes.0,
+        stream_volume: volumes.1,
     }
 }
 
@@ -631,6 +853,8 @@ mod tests {
             speaking: false,
             level: 0.0,
             volume: 1.0,
+            stream_volume: 1.0,
+            screen_size: None,
         }
     }
 
