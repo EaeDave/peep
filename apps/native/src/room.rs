@@ -627,6 +627,8 @@ impl Engine {
                         let key = feed.map(|feed| (participant.identity().to_string(), feed));
                         if let Some(watching) = key.and_then(|key| self.watching.get_mut(&key)) {
                             watching.decoder = None;
+                            // A próxima publicação é outra: o servidor esquece a camada pedida.
+                            watching.quality = None;
                         }
                         // Um aviso atrasado de uma assinatura anterior: a trilha que já voltou
                         // ganha decodificador de novo.

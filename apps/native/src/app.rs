@@ -499,12 +499,14 @@ impl Peep {
         let (Some(session), Some(snapshot)) = (&room.session, &room.snapshot) else {
             return;
         };
-        // A grade mostra as 25 primeiras pessoas; a faixa do palco, as mesmas câmeras.
+        // A grade mostra as 25 primeiras pessoas; a faixa do palco, as mesmas câmeras. Em tela
+        // cheia assistindo, a faixa some e só o palco conta.
+        let strip = !(window.is_fullscreen() && room.watching.is_some());
         let wanted: HashSet<(String, Feed)> = snapshot
             .members
             .iter()
             .take(25)
-            .filter(|member| !member.me && member.camera)
+            .filter(|member| strip && !member.me && member.camera)
             .map(|member| (member.identity.clone(), Feed::Camera))
             .chain(room.watching.clone())
             .collect();
@@ -524,8 +526,13 @@ impl Peep {
 
     fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.toggle_fullscreen();
-        self.moved = Instant::now();
-        cx.notify();
+        self.poke(cx);
+    }
+
+    pub fn drop_videos(&mut self) {
+        if let Some(room) = &mut self.room {
+            room.videos.clear();
+        }
     }
 
     /// Esc: sai da tela cheia; fora dela, volta do palco para a grade.

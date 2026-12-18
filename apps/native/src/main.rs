@@ -85,8 +85,8 @@ fn main() {
             theme::init(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-b", app::ToggleSidebar, None),
-                KeyBinding::new("f", app::ToggleFullscreen, Some("Sala")),
-                KeyBinding::new("escape", app::Back, Some("Sala")),
+                KeyBinding::new("f", app::ToggleFullscreen, Some("Sala && !Input")),
+                KeyBinding::new("escape", app::Back, Some("Sala && !Input")),
                 KeyBinding::new("ctrl-q", Quit, None),
             ]);
             cx.on_action(|_: &Quit, cx| quit(cx));
@@ -101,6 +101,10 @@ fn main() {
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() && !Shell::tray_shown(cx) {
                     quit(cx);
+                }
+                // Na bandeja ninguém vê vídeo: para de baixar; voltam quando a janela voltar.
+                if let Some(peep) = cx.global::<Shell>().peep.clone() {
+                    peep.update(cx, |peep, _| peep.drop_videos());
                 }
             })
             .detach();
