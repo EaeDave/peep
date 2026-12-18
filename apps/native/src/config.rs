@@ -93,7 +93,12 @@ impl Config {
         if self.silenced.iter().any(|silenced| silenced == name) {
             0.
         } else {
-            self.volumes.get(name).copied().unwrap_or(1.)
+            // Arquivo editado à mão não pode pedir volume fora da faixa ao motor.
+            self.volumes
+                .get(name)
+                .copied()
+                .filter(|volume| volume.is_finite())
+                .map_or(1., |volume| volume.clamp(0., 2.))
         }
     }
 }
@@ -102,10 +107,11 @@ impl Config {
 /// da room-api.
 pub fn normalize_code(typed: &str) -> Option<String> {
     const ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    // Só ASCII: `ß` maiúsculo vira `SS` e daria outro código.
     let code: String = typed
         .chars()
         .filter(|c| !matches!(c, ' ' | '-'))
-        .flat_map(char::to_uppercase)
+        .map(|c| c.to_ascii_uppercase())
         .collect();
     (code.len() == 6 && code.chars().all(|c| ALPHABET.contains(c)))
         .then(|| format!("{}-{}", &code[..3], &code[3..]))
@@ -135,6 +141,7 @@ mod tests {
         assert_eq!(normalize_code("KJ729"), None);
         assert_eq!(normalize_code("KJ7-29O"), None); // O não está no alfabeto
         assert_eq!(normalize_code("áb7-29f"), None);
+        assert_eq!(normalize_code("ß729F"), None);
     }
 
     #[test]
@@ -143,6 +150,8 @@ mod tests {
         assert_eq!(config.volume_of("Ana"), 1.);
         config.volumes.insert("Ana".into(), 0.4);
         assert_eq!(config.volume_of("Ana"), 0.4);
+        config.volumes.insert("Léo".into(), 9.);
+        assert_eq!(config.volume_of("Léo"), 2.);
         config.silenced.push("Ana".into());
         assert_eq!(config.volume_of("Ana"), 0.);
         assert_eq!(config.volumes["Ana"], 0.4);

@@ -30,7 +30,8 @@ fn tile(area: Size<Pixels>, count: usize) -> Size<Pixels> {
     let (columns, rows) = grid(count);
     let wide = (area.width - MARGIN * 2. - GAP * (columns - 1) as f32) / columns as f32;
     let tall = (area.height - MARGIN * 2. - GAP * (rows - 1) as f32) / rows as f32;
-    let width = wide.min(tall * (16. / 9.)).clamp(px(120.), px(640.));
+    // Sem mínimo: 25 pessoas em janela pequena ainda cabem, só que menores.
+    let width = wide.min(tall * (16. / 9.)).min(px(640.)).max(px(1.));
     size(width, width * (9. / 16.))
 }
 

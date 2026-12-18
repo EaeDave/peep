@@ -67,9 +67,11 @@ pub static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 
 /// Manda a requisição no tokio e lê a resposta. Pode ser aguardado de fora do tokio.
+/// `room` diz se a rota é de uma sala: só aí 404 quer dizer que a sala não existe.
 async fn send<T: DeserializeOwned + Send + 'static>(
     request: reqwest::RequestBuilder,
     secret: String,
+    room: bool,
 ) -> Result<T, Error> {
     let answer = async move {
         let offline = |error: reqwest::Error| {
@@ -79,7 +81,7 @@ async fn send<T: DeserializeOwned + Send + 'static>(
         let response = request.bearer_auth(secret).send().await.map_err(offline)?;
         match response.status() {
             reqwest::StatusCode::UNAUTHORIZED => Err(Error::Key),
-            reqwest::StatusCode::NOT_FOUND => Err(Error::Missing),
+            reqwest::StatusCode::NOT_FOUND if room => Err(Error::Missing),
             _ => response
                 .error_for_status()
                 .map_err(offline)?
@@ -93,7 +95,7 @@ async fn send<T: DeserializeOwned + Send + 'static>(
 
 /// As salas do servidor e quem está em cada uma.
 pub async fn rooms(base: String, secret: String) -> Result<Server, Error> {
-    send(HTTP.get(format!("{base}/rooms")), secret).await
+    send(HTTP.get(format!("{base}/rooms")), secret, false).await
 }
 
 /// Cria uma sala temporária e devolve o código dela.
@@ -105,7 +107,7 @@ pub async fn create(base: String, secret: String, name: String) -> Result<String
     let request = HTTP
         .post(format!("{base}/rooms"))
         .json(&serde_json::json!({ "name": name }));
-    send::<Created>(request, secret)
+    send::<Created>(request, secret, false)
         .await
         .map(|created| created.code)
 }
@@ -120,10 +122,12 @@ pub async fn join(base: String, secret: String, code: String, name: String) -> R
     let request = HTTP
         .post(format!("{base}/rooms/{code}/join"))
         .json(&serde_json::json!({ "name": name }));
-    send::<Joined>(request, secret).await.map(|joined| Join {
-        url: joined.url,
-        token: joined.token,
-    })
+    send::<Joined>(request, secret, true)
+        .await
+        .map(|joined| Join {
+            url: joined.url,
+            token: joined.token,
+        })
 }
 
 #[cfg(test)]

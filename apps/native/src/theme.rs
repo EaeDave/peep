@@ -10,7 +10,7 @@ use gpui_kit::base::motion::Transition;
 use gpui_kit::component::{Theme, ThemeConfig};
 
 /// Ao vivo e sair.
-pub const LIVE: u32 = 0xF04747;
+pub const LIVE: u32 = 0xF26363;
 /// Falando e conectado.
 pub const SPEAKING: u32 = 0x2FBF71;
 /// Conectando e reconectando.
@@ -44,16 +44,16 @@ const THEME: &str = r##"{
     "foreground": "#E6E7EA",
     "border": "#3A3D45",
     "input.border": "#3A3D45",
-    "ring": "#6C63FF",
+    "ring": "#7F77FF",
     "caret": "#E6E7EA",
-    "selection.background": "#6C63FF59",
+    "selection.background": "#5E55F259",
     "muted.background": "#2F3239",
     "muted.foreground": "#979CA6",
     "accent.background": "#383B43",
     "accent.foreground": "#E6E7EA",
-    "primary.background": "#6C63FF",
-    "primary.hover.background": "#7F77FF",
-    "primary.active.background": "#5A52E0",
+    "primary.background": "#5E55F2",
+    "primary.hover.background": "#5248E0",
+    "primary.active.background": "#4A41CF",
     "primary.foreground": "#FFFFFF",
     "secondary.background": "#2F3239",
     "secondary.hover.background": "#383B43",
@@ -66,10 +66,10 @@ const THEME: &str = r##"{
     "sidebar.border": "#2E3037",
     "sidebar.accent.background": "#383B43",
     "sidebar.accent.foreground": "#E6E7EA",
-    "danger.background": "#F04747",
+    "danger.background": "#F26363",
     "success.background": "#2FBF71",
     "warning.background": "#F0B232",
-    "slider.background": "#6C63FF",
+    "slider.background": "#5E55F2",
     "slider.thumb.background": "#FFFFFF",
     "switch.background": "#4A4E57",
     "skeleton.background": "#2F3239",
