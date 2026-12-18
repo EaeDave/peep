@@ -106,6 +106,7 @@ type roomInfo struct {
 	Code      string       `json:"code"`
 	Name      string       `json:"name"`
 	Fixed     bool         `json:"fixed"`
+	Private   bool         `json:"private,omitempty"`
 	CreatedAt time.Time    `json:"createdAt,omitzero"`
 	People    []roomPerson `json:"people"`
 }
@@ -131,7 +132,7 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 		i, ok := at[rm.Name]
 		if !ok {
 			i = len(out)
-			out = append(out, roomInfo{Code: rm.Name, CreatedAt: time.Unix(rm.CreationTime, 0).UTC(), People: []roomPerson{}})
+			out = append(out, roomInfo{Code: rm.Name, Private: parseMeta(rm.Metadata).Private, CreatedAt: time.Unix(rm.CreationTime, 0).UTC(), People: []roomPerson{}})
 			if t, ok := s.store.CreatedAt(rm.Name); ok {
 				out[i].CreatedAt = t.UTC()
 			}
