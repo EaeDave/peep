@@ -1,33 +1,24 @@
 {
-	"name": "peep-web",
-	"private": true,
-	"version": "0.1.0",
-	"type": "module",
-	"scripts": {
-		"dev": "vite dev",
-		"build": "vite build",
-		"preview": "vite preview",
-		"prepare": "svelte-kit sync || echo ''",
-		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
-	},
-	"imports": {
-		"#lib": "./src/lib/index.js",
-		"#lib/*": "./src/lib/*"
-	},
-	"dependencies": {
-		"@sapphi-red/web-noise-suppressor": "^0.4.1",
-		"@tauri-apps/api": "^2.12.4",
-		"@tauri-apps/plugin-notification": "^2.7.0",
-		"livekit-client": "^2.23.0"
-	},
-	"devDependencies": {
-		"@sveltejs/adapter-static": "^4.0.0",
-		"@sveltejs/kit": "^3.1.0",
-		"@sveltejs/vite-plugin-svelte": "^7.3.1",
-		"svelte": "^5.57.2",
-		"svelte-check": "^4.7.7",
-		"typescript": "^6.0.3",
-		"vite": "^8.3.4"
-	}
+  "name": "peep-web",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "fmt": "bun fmt --no-script --check",
+    "lint": "bun lint --no-script --max-warnings=0",
+    "check": "bun check --no-script",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "bun-plugin-tailwind": "^0.1.2",
+    "tailwindcss": "^4.3.5"
+  }
 }

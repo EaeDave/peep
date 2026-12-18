@@ -49,21 +49,21 @@ Desde agosto de 2026 o compartilhamento de tela, o Go Live e as chamadas de víd
                     ┌──────────── VPS Oracle (ARM64, Coolify) ──────────────┐
                     │                                                        │
  Windows (Tauri) ──►│  Traefik (Coolify) ─┬─► api.DOMINIO  → room-api (Go)   │
-   tray + viewer    │                     ├─► call.DOMINIO → web (estático)  │
+   tray + viewer    │                     ├─► call.DOMINIO → site (estático) │
                     │                     └─► lk.DOMINIO   → LiveKit :7880   │
  Linux ────────────►│                                                        │
    Quickshell +     │  LiveKit SFU (network_mode: host)                      │
    Chromium --app   │    ├─ 7880/tcp  sinalização WS (via Traefik, WSS)      │
                     │    ├─ 7881/tcp  ICE/TCP fallback                       │
- Navegador ────────►│    ├─ 50000-60000/udp  mídia (direto, sem proxy)       │
-   (fallback)       │    └─ TURN embutido: 3478/udp + 5349/tcp (TLS)         │
+                    │    ├─ 50000-60000/udp  mídia (direto, sem proxy)       │
+                    │    └─ TURN embutido: 3478/udp + 5349/tcp (TLS)         │
                     └────────────────────────────────────────────────────────┘
 ```
 
 ### 4.2 Princípios
 
 - **Não reinventar WebRTC.** O LiveKit (SFU open source) cuida de mídia, NAT/TURN, simulcast e controle de banda.
-- **Um único frontend web** concentra toda a lógica de chamada. Os clientes desktop são cascas finas.
+- **A sala fica no app nativo.** O site só ensina a instalar os clientes e hospeda o painel administrativo.
 - **Estado efêmero.** Sem banco no MVP. A sala vive no LiveKit e o mapeamento de código vive em memória com TTL.
 
 ### 4.3 Stack
@@ -153,40 +153,19 @@ peep/
 | API-9 | Logs estruturados (`slog`). Nunca logar tokens ou segredos |
 | API-10 | Imagem Docker multi-stage `linux/arm64`, rodando sem root |
 
-### 5.3 Frontend web (SvelteKit)
+### 5.3 Site
 
-Build estático único, usado em três lugares: no site `call.DOMINIO`, empacotado no Tauri e aberto pelo Chromium `--app` no Linux.
-
-#### Tela Mini (`/`), cerca de 320 × 420 px
+Build estático (React + Tailwind, com Bun) servido pelo Caddy em `call.DOMINIO`. A URL da API entra no build (`PEEP_API_URL`). Tema escuro, com as cores e fontes do app nativo.
 
 | ID | Requisito |
 |---|---|
-| WEB-1 | Campo **Nome** (persistido em `localStorage`, com try/catch) |
-| WEB-2 | Campo **Código** com máscara `XXX-XXX` e colar do clipboard. Enter = entrar |
-| WEB-3 | Botão **Criar sala**: chama `POST /rooms`, copia o código para o clipboard automaticamente e entra |
-| WEB-4 | Ao entrar: no Tauri, chama o comando `open_viewer(code)` e esconde o popup; no navegador, navega para `/r/{code}` |
-| WEB-5 | Erros claros: "Sala não existe", "Sem conexão com o servidor", "Segredo inválido" |
-| WEB-6 | Tema escuro/claro seguindo o sistema. Visual minimalista, sem abas |
-
-#### Tela Viewer (`/r/[code]`)
-
-| ID | Requisito |
-|---|---|
-| VW-1 | Janela redimensionável. **Layout foco:** a tela compartilhada selecionada ocupa todo o espaço disponível (`object-fit: contain`) |
-| VW-2 | Faixa lateral ou inferior recolhível com miniaturas (câmeras e outras telas). Clicar numa miniatura troca o foco |
-| VW-3 | Ao surgir o primeiro compartilhamento de tela, ele vira o foco automaticamente |
-| VW-4 | Fullscreen com duplo clique ou tecla `F`; `Esc` sai |
-| VW-5 | Barra de controles (auto-oculta após 3 s sem mouse): **Tela**, **Câmera**, **Mic** (padrão off), **Copiar código**, **Sair** |
-| VW-6 | Compartilhar tela usa `getDisplayMedia` com opção **"Áudio do sistema"** (Windows) |
-| VW-7 | Seletor de qualidade ao compartilhar: **Jogo** (1080p60, `contentHint: 'motion'`) · **Texto/código** (1440p30, `contentHint: 'detail'`) · **Econômico** (720p30) |
-| VW-8 | Publicação de tela com VP9 (fallback VP8/H.264), simulcast ligado e `degradationPreference` coerente com o modo escolhido |
-| VW-9 | Câmera em 720p30 com simulcast |
-| VW-10 | Lista de participantes com indicadores (🖥️ compartilhando, 📷 câmera, 🎙️ mic) |
-| VW-11 | Indicador de qualidade de conexão por participante (`ConnectionQuality` do LiveKit) |
-| VW-12 | Reconexão automática transparente. Mostrar "Reconectando…" |
-| VW-13 | Volume por participante para o áudio de tela (o padrão do áudio de tela compartilhada é ligado) |
-| VW-14 | Atalhos: `Ctrl+Shift+S` liga/desliga a tela, `Ctrl+Shift+C` liga/desliga a câmera |
-| VW-15 | Acessível pelo navegador comum com o link `https://call.DOMINIO/r/{code}` (fallback universal) |
+| WEB-1 | `/`: o comando de instalação para Linux e Windows (abas, a do sistema do visitante já escolhida), **Copiar**, **Ver script**, link do GitHub e uma imagem do app |
+| WEB-2 | O comando usa o endereço do próprio site; no Linux leva também `--web-url` e, quando houver, `--api-url` |
+| WEB-3 | `/admin`: login (URL da API, usuário, senha); a sessão fica só na aba (`sessionStorage`) |
+| WEB-4 | Painel: salas fixas e temporárias com o número de pessoas; sala escolhida com quem está nela (entrou há quanto tempo, mic, câmera, tela) |
+| WEB-5 | Ações: criar, renomear e apagar sala fixa; encerrar sala; remover pessoa. Apagar, encerrar e remover pedem um segundo clique |
+| WEB-6 | Lista atualiza a cada 5 s sem perder a sala escolhida; sessão expirada volta ao login; erros da API aparecem na tela |
+| WEB-7 | Links antigos (`/join`, `/r/{code}`) e caminhos desconhecidos abrem a página inicial |
 
 ### 5.4 Cliente Windows — Tauri v2
 
@@ -216,8 +195,6 @@ Build estático único, usado em três lugares: no site `call.DOMINIO`, empacota
 | LNX-7 | Documentar a window rule opcional do Hyprland para a classe `peep` (ex.: abrir num workspace específico ou flutuando) |
 | LNX-8 | Pré-requisitos documentados: `pipewire`, `wireplumber`, `xdg-desktop-portal-hyprland`, `chromium`, `wl-clipboard` |
 | LNX-9 | Config (URL da API e segredo) em `~/.config/peep/config.json`, lida pelo QML |
-
-> O frontend aceita `?name=` na URL para pular a tela de nome quando vier do Quickshell.
 
 ## 6. Fluxos principais
 

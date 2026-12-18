@@ -7,12 +7,13 @@
 :8080 {
 	root * /srv
 	encode zstd gzip
-	@immutable path /_app/immutable/*
+	@immutable path /chunk-* /favicon-*
 	header @immutable Cache-Control "public, max-age=31536000, immutable"
 	header ?Cache-Control "no-cache"
 	@installers path /install.sh /install.ps1
 	header @installers Content-Type "text/plain; charset=utf-8"
-	# SPA: unknown paths (e.g. /r/ABC-123) fall back to index.html
-	try_files {path} /index.html
+	# /admin is admin.html; any other unknown path (old /join and /r/<code>
+	# links from the apps) gets the landing instead of a 404.
+	try_files {path} {path}.html /index.html
 	file_server
 }

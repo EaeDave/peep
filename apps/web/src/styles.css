@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+/* Served from static/fonts as they are (build.ts keeps them external). */
+@font-face {
+  font-family: "Schibsted Grotesk";
+  src: url("/fonts/SchibstedGrotesk-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Schibsted Grotesk";
+  src: url("/fonts/SchibstedGrotesk-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Schibsted Grotesk";
+  src: url("/fonts/SchibstedGrotesk-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Martian Mono";
+  src: url("/fonts/MartianMono-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
+}
+
+/* Same palette as the native app; only these colors exist. */
+@theme {
+  --color-*: initial;
+  --color-white: #fff;
+  --color-page: #26282e;
+  --color-deep: #17181c;
+  --color-sidebar: #1f2126;
+  --color-surface: #2f3239;
+  --color-hover: #383b43;
+  --color-line: #3a3d45;
+  --color-fg: #e6e7ea;
+  --color-muted: #979ca6;
+  --color-action: #6c63ff;
+  --color-action-hover: #7f77ff;
+  --color-action-pressed: #5a52e0;
+  --color-ok: #2fbf71;
+  --color-danger: #f04747;
+  --color-warning: #f0b232;
+  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Martian Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    @apply bg-page font-sans text-fg antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-action);
+    outline-offset: 2px;
+  }
+}

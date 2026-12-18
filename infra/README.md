@@ -89,9 +89,9 @@ Dynamic Configurations). O Traefik recarrega sozinho.
 
 `GET /rooms` (com a chave de convite) lista as salas e quem está em cada uma; o
 cliente consulta a cada 5 s. Salas fixas têm nome, nunca expiram e aparecem
-mesmo vazias; o chat delas é apagado quando a sala esvazia. São criadas e
-removidas pelo administrador (`POST /admin/rooms` com `{"name"}`,
-`DELETE /admin/rooms/{code}`).
+mesmo vazias; o chat delas é apagado quando a sala esvazia. São criadas,
+renomeadas e removidas pelo administrador no painel `/admin` (`POST /admin/rooms`
+e `PATCH /admin/rooms/{code}` com `{"name"}`, `DELETE /admin/rooms/{code}`).
 
 - `DATA_DIR` (padrão `data`; `/data` no compose): pasta onde a API grava
   `fixed-rooms.json`. O compose monta nela o volume `room-api-data`, que mantém
