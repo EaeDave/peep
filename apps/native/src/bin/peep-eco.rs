@@ -215,6 +215,7 @@ async fn echo(checks: &mut Checks) -> Result<()> {
         muted,
         deafened: false,
         mic: MicSource::Tone(hz),
+        volumes: HashMap::new(),
     };
     let ana = Session::start(join(&code, "Ana").await?, options(false, 440.0), tap().0);
     let mut ana_state = ana.snapshot();
@@ -489,6 +490,7 @@ async fn alone(checks: &mut Checks) -> Result<()> {
         muted: false,
         deafened: false,
         mic: MicSource::Default,
+        volumes: HashMap::new(),
     };
     let session = Session::join(join(&code, "Sozinho").await?, options);
     let mut state = session.snapshot();
@@ -533,6 +535,7 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
             muted: false,
             deafened: false,
             mic: MicSource::Tone(330.0 + 110.0 * turn as f32),
+            volumes: HashMap::new(),
         };
         sessions.push(Session::start(join(code, name).await?, options, tap().0));
     }

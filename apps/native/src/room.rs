@@ -51,6 +51,9 @@ pub struct Options {
     pub muted: bool,
     pub deafened: bool,
     pub mic: MicSource,
+    /// Volumes salvos, pelo nome da pessoa: valem desde o primeiro som de quem entra, antes de a
+    /// janela ter a chance de mandar `set_volume`.
+    pub volumes: HashMap<String, f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +155,7 @@ impl Session {
         });
         RUNTIME.spawn(async move {
             let mut engine = Engine::new(state, &options);
+            engine.saved = options.volumes;
             let reason = engine.run(join, options.mic, play, inbox, outbox).await;
             engine.state.send_modify(|snapshot| {
                 snapshot.link = Link::Closed(reason);
@@ -237,7 +241,10 @@ struct Engine {
     state: watch::Sender<Snapshot>,
     audio: Arc<Audio>,
     track: LocalAudioTrack,
+    /// O que a janela pediu por `set_volume`, pela identidade.
     volumes: HashMap<String, f32>,
+    /// Os volumes salvos, pelo nome, para quem a janela ainda não ajustou.
+    saved: HashMap<String, f32>,
 }
 
 impl Engine {
@@ -253,9 +260,19 @@ impl Engine {
             audio,
             track,
             volumes: HashMap::new(),
+            saved: HashMap::new(),
         };
         engine.sync_mic();
         engine
+    }
+
+    /// O volume de uma pessoa: o que a janela pediu, senão o salvo pelo nome, senão o normal.
+    fn volume_of(&self, identity: &str, name: &str) -> f32 {
+        self.volumes
+            .get(identity)
+            .or_else(|| self.saved.get(name))
+            .copied()
+            .unwrap_or(1.0)
     }
 
     /// Abre ou fecha o microfone conforme o estado. Fechado, a trilha fica muda para os outros.
@@ -383,7 +400,18 @@ impl Engine {
             ..Default::default()
         };
         let track = LocalTrack::Audio(self.track.clone());
-        if let Err(error) = room.local_participant().publish_track(track, options).await {
+        // A publicação pode levar até 10 s: quem sai nesse meio tempo sai na hora, e o microfone
+        // fecha junto (os locais caem com o retorno).
+        let local = room.local_participant();
+        let publish = local.publish_track(track, options);
+        tokio::pin!(publish);
+        let published = loop {
+            tokio::select! {
+                published = &mut publish => break published,
+                command = commands.recv() => self.apply(command?),
+            }
+        };
+        if let Err(error) = published {
             log::warn!("publicação do microfone: {error}");
             drop(microphone.take());
             self.mic_failed("Não deu para publicar o microfone nesta sala.");
@@ -430,7 +458,7 @@ impl Engine {
                         participant,
                     }) if publication.source() == TrackSource::Microphone => {
                         let identity = participant.identity().to_string();
-                        let volume = self.volumes.get(&identity).copied().unwrap_or(1.0);
+                        let volume = self.volume_of(&identity, &participant.name());
                         let key = track.sid().to_string();
                         self.audio.mixer.lock().unwrap().add(key, identity, volume);
                         voices.insert(track.sid(), Listener::new(self.audio.clone(), &track));
@@ -499,7 +527,7 @@ impl Engine {
             };
             let level = before.get(&identity).copied().unwrap_or(0.0);
             let level = audio::smooth(level, target, TICK.as_secs_f32());
-            let volume = self.volumes.get(&identity).copied().unwrap_or(1.0);
+            let volume = self.volume_of(&identity, &participant.name());
             members.push((
                 participant.joined_at(),
                 member(

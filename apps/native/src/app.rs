@@ -246,18 +246,22 @@ impl Peep {
         cx.notify();
     }
 
+    /// Grava a configuração agora, desfazendo uma gravação marcada.
+    fn save_now(&mut self) {
+        self._saving = None;
+        if let Err(error) = self.config.save(&self.path) {
+            log::error!("configuração não foi salva: {error}");
+        }
+    }
+
     /// Grava a configuração daqui a pouco: arrastar um volume muda o valor dezenas de vezes.
+    /// Fechar a janela antes disso grava na hora (`Drop`).
     fn save_soon(&mut self, cx: &mut Context<Self>) {
         self._saving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
                 .await;
-            this.update(cx, |this, _| {
-                if let Err(error) = this.config.save(&this.path) {
-                    log::error!("configuração não foi salva: {error}");
-                }
-            })
-            .ok();
+            this.update(cx, |this, _| this.save_now()).ok();
         }));
     }
 
@@ -280,20 +284,21 @@ impl Peep {
         if self.room.as_ref().is_some_and(|room| room.code == code) {
             return;
         }
+        // Quem escolheu outra sala enquanto uma era criada não é levado para a criada.
+        self._creating = None;
         let asked = api::join(
             self.config.api_url.clone(),
             self.config.invite_secret.clone(),
             code.clone(),
             self.config.name.clone(),
         );
-        let options = Options {
-            muted: self.config.muted || self.config.deafened,
-            deafened: self.config.deafened,
-            mic: MicSource::Default,
-        };
         let run = cx.spawn_in(window, async move |this, cx| {
             let session = match asked.await {
-                Ok(join) => Session::join(join, options),
+                // Lido só agora: microfone e som podem ter mudado durante a espera.
+                Ok(join) => match this.update(cx, |this, _| this.options()) {
+                    Ok(options) => Session::join(join, options),
+                    Err(_) => return,
+                },
                 Err(error) => {
                     let reason = match error {
                         api::Error::Missing => "Essa sala não existe mais",
@@ -334,6 +339,21 @@ impl Peep {
             _run: run,
         });
         cx.notify();
+    }
+
+    fn options(&self) -> Options {
+        Options {
+            muted: self.config.muted || self.config.deafened,
+            deafened: self.config.deafened,
+            mic: MicSource::Default,
+            volumes: self
+                .config
+                .volumes
+                .keys()
+                .chain(&self.config.silenced)
+                .map(|name| (name.clone(), self.config.volume_of(name)))
+                .collect(),
+        }
     }
 
     /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso.
@@ -469,6 +489,15 @@ impl Peep {
         }
         self.save_soon(cx);
         cx.notify();
+    }
+}
+
+impl Drop for Peep {
+    /// Um volume ou o mudo mexidos logo antes de fechar ainda vão para o arquivo.
+    fn drop(&mut self) {
+        if self._saving.is_some() {
+            self.save_now();
+        }
     }
 }
 
