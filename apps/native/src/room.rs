@@ -49,6 +49,7 @@ use self::camera::Preview;
 pub use self::picker::{Candidate, HEIGHTS, RATES, allowed, candidates, portal};
 use self::publish::{Media, Published};
 pub use self::share::{Quality, Source};
+pub use self::sound::{clean_leftovers as clean_leftover_sound, release as release_sound};
 use self::video::{Decoder, Slot};
 pub use self::video::{Feed, Picture};
 use crate::api::RUNTIME;
@@ -627,13 +628,22 @@ impl Engine {
         let local = room.local_participant();
         let publish = local.publish_track(track, options);
         tokio::pin!(publish);
+        // Tela, câmera e dados pedidos nesse meio tempo esperam a publicação acabar.
+        let mut waiting = Vec::new();
         let published = loop {
             tokio::select! {
                 published = &mut publish => break published,
-                command = commands.recv() => {
-                    self.apply(command?);
-                    self.reconcile(room);
-                }
+                command = commands.recv() => match command? {
+                    command @ (Command::Share(_)
+                    | Command::Repick
+                    | Command::StopShare
+                    | Command::Camera(_)
+                    | Command::Publish(..)) => waiting.push(command),
+                    command => {
+                        self.apply(command);
+                        self.reconcile(room);
+                    }
+                },
             }
         };
         if let Err(error) = published {
@@ -646,6 +656,9 @@ impl Engine {
         let mut voices = HashMap::new();
         // Os envios de dados em andamento: soltos aqui, os que faltam são cancelados.
         let mut sending = JoinSet::new();
+        for command in waiting {
+            self.act(room, command, &media, &mut sending).await;
+        }
         let mut dirty = true;
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -654,28 +667,14 @@ impl Engine {
         let mut beat = tokio::time::interval(Duration::from_millis(10));
         loop {
             tokio::select! {
-                command = commands.recv() => match command? {
-                    Command::Publish(payload, topic) => {
-                        let local = room.local_participant();
-                        let packet = DataPacket { payload, topic, reliable: true, ..Default::default() };
-                        sending.spawn(async move {
-                            if let Err(error) = local.publish_data(packet).await {
-                                log::warn!("envio de dados: {error}");
-                            }
-                        });
+                command = commands.recv() => {
+                    let command = command?;
+                    let data = matches!(command, Command::Publish(..));
+                    self.act(room, command, &media, &mut sending).await;
+                    if data {
                         continue;
                     }
-                    // A publicação leva um instante: os outros comandos esperam na fila, e o som
-                    // segue nas threads dele.
-                    Command::Share(share) => self.share(room, share, &media).await,
-                    Command::Repick => self.repick(&media),
-                    Command::StopShare => self.stop_share(room).await,
-                    Command::Camera(on) => self.set_camera(room, on, &media).await,
-                    command => {
-                        self.apply(command);
-                        self.reconcile(room);
-                    }
-                },
+                }
                 Some((what, why)) = stopped.recv() => self.media_stopped(room, what, why).await,
                 Some(_) = sending.join_next(), if !sending.is_empty() => continue,
                 event = events.recv() => match event {
@@ -757,6 +756,41 @@ impl Engine {
                 }
             }
             dirty = true;
+        }
+    }
+
+    /// Um comando com a sala pronta. A publicação de tela e câmera leva um instante: os outros
+    /// comandos esperam na fila, e o som segue nas threads dele.
+    async fn act(
+        &mut self,
+        room: &Room,
+        command: Command,
+        media: &publish::Stopped,
+        sending: &mut JoinSet<()>,
+    ) {
+        match command {
+            Command::Publish(payload, topic) => {
+                let local = room.local_participant();
+                let packet = DataPacket {
+                    payload,
+                    topic,
+                    reliable: true,
+                    ..Default::default()
+                };
+                sending.spawn(async move {
+                    if let Err(error) = local.publish_data(packet).await {
+                        log::warn!("envio de dados: {error}");
+                    }
+                });
+            }
+            Command::Share(share) => self.share(room, share, media).await,
+            Command::Repick => self.repick(media),
+            Command::StopShare => self.stop_share(room).await,
+            Command::Camera(on) => self.set_camera(room, on, media).await,
+            command => {
+                self.apply(command);
+                self.reconcile(room);
+            }
         }
     }
 

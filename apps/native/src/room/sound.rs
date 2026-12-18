@@ -39,6 +39,17 @@ impl ScreenSound {
     }
 }
 
+/// Tira, numa thread de fundo, o que um Peep que caiu deixou no sistema (a fonte virtual do
+/// PipeWire). Uma vez, ao abrir.
+pub fn clean_leftovers() {
+    imp::clean_leftovers();
+}
+
+/// Tira já o que a transmissão atual pôs no sistema: o app vai sair sem esperar a thread do som.
+pub fn release() {
+    imp::release();
+}
+
 /// Entrega 10 ms de som intercalado em estéreo. A fila da fonte é zero: não espera nunca.
 fn deliver(audio: &NativeAudioSource, samples: &[i16]) {
     let frame = AudioFrame {
@@ -136,8 +147,8 @@ fn missing_links(
 mod imp {
     use std::io::Read as _;
     use std::process::{Child, Command, Stdio};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -241,11 +252,41 @@ mod imp {
         }
     }
 
+    /// A fonte virtual carregada agora, para `release` tirar quando o app sai.
+    static LOADED: Mutex<Option<String>> = Mutex::new(None);
+
+    pub fn clean_leftovers() {
+        std::thread::Builder::new()
+            .name("som-da-tela-limpeza".into())
+            .spawn(sweep)
+            .ok();
+    }
+
+    pub fn release() {
+        if let Some(module) = LOADED.lock().unwrap().take() {
+            run("pactl", &["unload-module", &module]);
+        }
+    }
+
     /// Tira a fonte virtual do PipeWire ao sair, por onde for.
     struct Module(String);
 
+    impl Module {
+        fn new(id: String) -> Self {
+            *LOADED.lock().unwrap() = Some(id.clone());
+            Self(id)
+        }
+    }
+
     impl Drop for Module {
         fn drop(&mut self) {
+            let mut loaded = LOADED.lock().unwrap();
+            // Já tirada por `release`.
+            if loaded.as_ref() != Some(&self.0) {
+                return;
+            }
+            *loaded = None;
+            drop(loaded);
             run("pactl", &["unload-module", &self.0]);
         }
     }
@@ -260,7 +301,6 @@ mod imp {
 
     /// Do começo ao fim da captura, até `stop`. Volta com o motivo quando não dá.
     fn capture(audio: NativeAudioSource, stop: &AtomicBool) -> Result<(), &'static str> {
-        sweep();
         let sink = format!("{PREFIX}{}", std::process::id());
         let module = run(
             "pactl",
@@ -275,7 +315,7 @@ mod imp {
             ],
         )
         .ok_or(MISSING)?;
-        let _module = Module(module.trim().to_owned());
+        let _module = Module::new(module.trim().to_owned());
         let mut record = Command::new("pw-record")
             .args(["--raw", "--target", &sink, "--rate", &RATE.to_string()])
             .args(["--channels", &CHANNELS.to_string(), "--format", "s16", "-"])
@@ -286,7 +326,7 @@ mod imp {
             .map_err(|_| MISSING)?;
         let mut pcm = record.stdout.take().ok_or(MISSING)?;
         let recorder = record.id();
-        let record = Recorder(record);
+        let mut record = Recorder(record);
         let reader = std::thread::Builder::new()
             .name("som-da-tela-leitura".into())
             .spawn(move || {
@@ -305,6 +345,9 @@ mod imp {
             .map_err(|_| MISSING)?;
         let skip = [std::process::id()];
         while !stop.load(Relaxed) {
+            if !matches!(record.0.try_wait(), Ok(None)) {
+                return Err("o gravador do PipeWire parou");
+            }
             let dump = run("pw-dump", &[])
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default();
@@ -327,6 +370,10 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
+    // O WASAPI não deixa nada no sistema.
+    pub fn clean_leftovers() {}
+    pub fn release() {}
+
     use std::collections::VecDeque;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -453,6 +500,9 @@ mod imp {
     use livekit::webrtc::audio_source::native::NativeAudioSource;
 
     use super::Source;
+
+    pub fn clean_leftovers() {}
+    pub fn release() {}
 
     pub struct Capture;
 

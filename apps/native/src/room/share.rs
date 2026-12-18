@@ -13,6 +13,8 @@ use livekit::webrtc::prelude::{I420Buffer, VideoBuffer as _, VideoFrame, VideoRo
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use serde::{Deserialize, Serialize};
 
+use super::picker::{HEIGHTS, RATES};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Quality {
@@ -42,6 +44,22 @@ impl Quality {
             (_, true) => 18,
         };
         mbps * 1_000_000
+    }
+
+    /// A resolução e o fps oferecidos mais perto destes: o arquivo de configuração editado à mão
+    /// pode trazer qualquer número, e fps 0 derrubaria a captura.
+    pub fn sane(self) -> Self {
+        let near = |options: &[u32], value: u32| {
+            options
+                .iter()
+                .copied()
+                .min_by_key(|option| option.abs_diff(value))
+                .unwrap_or(value)
+        };
+        Self {
+            height: near(&HEIGHTS, self.height),
+            fps: near(&RATES, self.fps),
+        }
     }
 
     /// O tamanho enviado de uma fonte de `source` pixels: cabe na caixa 16:9 desta resolução sem
@@ -111,6 +129,24 @@ struct Shared {
     stop: AtomicBool,
     /// A fonte acabou (janela fechada, seletor cancelado).
     ended: AtomicBool,
+    /// Os quadros vão para o vídeo. Uma captura de reserva só passa a entregar quando a
+    /// transmissão troca para ela.
+    active: AtomicBool,
+    /// Avisa o primeiro quadro de uma captura de reserva.
+    ready: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Shared {
+    /// Se o quadro que acabou de chegar vai para o vídeo.
+    fn shows(&self) -> bool {
+        if self.active.load(Relaxed) {
+            return true;
+        }
+        if let Some(ready) = self.ready.lock().unwrap().take() {
+            ready();
+        }
+        false
+    }
 }
 
 /// Captura `source` numa thread própria e entrega a `video` na resolução e no ritmo escolhidos,
@@ -121,18 +157,23 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    /// `ended` é chamado (na thread da captura) quando a fonte acaba sem ninguém pedir.
+    /// `ended` é chamado (na thread da captura) quando a fonte acaba sem ninguém pedir. Com
+    /// `ready`, a captura é de reserva: não entrega nada até `activate`, e chama `ready` no
+    /// primeiro quadro.
     pub fn start(
         source: Source,
         quality: Quality,
         video: NativeVideoSource,
         ended: impl FnOnce(String) + Send + 'static,
+        ready: Option<Box<dyn FnOnce() + Send>>,
     ) -> Self {
         let shared = Arc::new(Shared {
-            quality: Mutex::new(quality),
+            quality: Mutex::new(quality.sane()),
             size: Mutex::new(None),
             stop: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            active: AtomicBool::new(ready.is_none()),
+            ready: Mutex::new(ready),
         });
         let inner = shared.clone();
         let thread = std::thread::Builder::new()
@@ -150,7 +191,11 @@ impl Capture {
     }
 
     pub fn set_quality(&self, quality: Quality) {
-        *self.shared.quality.lock().unwrap() = quality;
+        *self.shared.quality.lock().unwrap() = quality.sane();
+    }
+
+    pub fn activate(&self) {
+        self.shared.active.store(true, Relaxed);
     }
 
     pub fn size(&self) -> Option<(u32, u32)> {
@@ -215,6 +260,10 @@ fn pattern(video: NativeVideoSource, shared: &Shared) {
         }
         u.fill(128);
         v.fill(128);
+        if !shared.shows() {
+            pace.wait(quality.fps);
+            continue;
+        }
         video.capture_frame(&VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             timestamp_us: start.elapsed().as_micros() as i64,
@@ -265,6 +314,9 @@ fn capture(
         };
         let size = (frame.width() as u32, frame.height() as u32);
         *inner.size.lock().unwrap() = Some(size);
+        if !inner.shows() {
+            return;
+        }
         let quality = *inner.quality.lock().unwrap();
         let buffer = shrink(&frame, &mut full, quality.fit(size));
         let frame = VideoFrame {
@@ -293,6 +345,32 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hand_edited_choice_falls_back_to_the_nearest_offered() {
+        let sane = |height, fps| Quality { height, fps }.sane();
+        assert_eq!(
+            sane(1080, 0),
+            Quality {
+                height: 1080,
+                fps: 30
+            }
+        );
+        assert_eq!(
+            sane(0, 120),
+            Quality {
+                height: 720,
+                fps: 60
+            }
+        );
+        assert_eq!(
+            sane(1440, 60),
+            Quality {
+                height: 1440,
+                fps: 60
+            }
+        );
+    }
 
     #[test]
     fn fits_the_source_in_the_chosen_box_without_stretching() {

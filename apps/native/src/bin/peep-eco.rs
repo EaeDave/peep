@@ -456,6 +456,45 @@ async fn share(
     checks.check("desligar a câmera tira da sala", off, "sem câmera");
 }
 
+/// O Edu pede a tela no instante em que a sala conecta, enquanto o microfone ainda publica: o
+/// pedido espera e vale.
+async fn share_on_arrival(
+    checks: &mut Checks,
+    code: &str,
+    state: &mut watch::Receiver<Snapshot>,
+) -> Result<()> {
+    let options = Options {
+        muted: false,
+        deafened: false,
+        mic: MicSource::Tone(550.0),
+        volumes: HashMap::new(),
+        stream_volumes: HashMap::new(),
+    };
+    let edu = Session::start(join(code, "Edu").await?, options, tap().0);
+    let mut edu_state = edu.snapshot();
+    until(&mut edu_state, |s| s.link == Link::Connected).await;
+    edu.share(Share {
+        source: Source::Test,
+        quality: Quality {
+            height: 720,
+            fps: 30,
+        },
+        sound: false,
+    });
+    let seen = until(state, |s| named(s, "Edu").is_some_and(|edu| edu.screen)).await;
+    checks.check(
+        "tela pedida logo ao entrar não se perde",
+        seen,
+        format!(
+            "sharing {:?}",
+            edu_state.borrow().sharing.map(|s| s.share.quality)
+        ),
+    );
+    drop(edu);
+    until(state, |s| named(s, "Edu").is_none()).await;
+    Ok(())
+}
+
 /// O som da tela da Ana pelo PipeWire. Mexe no PipeWire de quem roda: só num PipeWire de teste
 /// (`XDG_RUNTIME_DIR` próprio), com `PEEP_ECO_SOM=chega` quando algo toca 660 Hz nele, ou
 /// `PEEP_ECO_SOM=falha` com um `pactl` que trava no PATH. Nos dois casos a tela começa na hora.
@@ -471,6 +510,7 @@ async fn screen_sound(
         println!("pulado som da tela: rode num PipeWire de teste com PEEP_ECO_SOM=chega ou falha");
         return;
     };
+    room::clean_leftover_sound();
     ana.share(Share {
         source: Source::Test,
         quality: Quality {
@@ -527,6 +567,62 @@ async fn screen_sound(
                 dbfs(&last),
                 ana_state.borrow().media_error
             ),
+        );
+        // O gravador do PipeWire morre: a tela segue e avisa.
+        let recorder = format!("pw-record --raw --target peep_tela_{}", std::process::id());
+        std::process::Command::new("pkill")
+            .args(["-f", &recorder])
+            .status()
+            .ok();
+        let warned = until(ana_state, |s| {
+            s.media_error
+                .as_ref()
+                .is_some_and(|(_, why)| why.contains("gravador do PipeWire parou"))
+        })
+        .await;
+        let fps = rate(&screen).await;
+        checks.check(
+            "gravador do PipeWire morto: a tela segue sem som e avisa",
+            warned && fps >= 24.0,
+            format!("{:?}, {fps:.1} fps", ana_state.borrow().media_error),
+        );
+
+        // Transmitindo com som de novo, o app sai: a fonte virtual sai na hora, sem esperar a
+        // thread do som.
+        ana.stop_share();
+        until(ana_state, |s| s.sharing.is_none()).await;
+        ana.share(Share {
+            source: Source::Test,
+            quality: Quality {
+                height: 720,
+                fps: 30,
+            },
+            sound: true,
+        });
+        let modules = || {
+            std::process::Command::new("pactl")
+                .args(["list", "short", "modules"])
+                .output()
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .matches("peep_tela_")
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let loaded = tokio::time::timeout(LIMIT, async {
+            while modules() == 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .is_ok();
+        room::release_sound();
+        let left = modules();
+        checks.check(
+            "sair transmitindo tira a fonte virtual do PipeWire",
+            loaded && left == 0,
+            format!("carregada: {loaded}, sobraram {left}"),
         );
     }
     drop(screen);
@@ -820,6 +916,7 @@ async fn echo(checks: &mut Checks) -> Result<()> {
 
     video(checks, &code, &bia, &mut state, &mut ear).await?;
     share(checks, &ana, &mut ana_state, &bia, &mut state).await;
+    share_on_arrival(checks, &code, &mut state).await?;
     screen_sound(checks, &ana, &mut ana_state, &bia, &mut state, &mut ear).await;
 
     drop(ana);

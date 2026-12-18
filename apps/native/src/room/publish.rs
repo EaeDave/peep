@@ -25,6 +25,8 @@ pub(super) enum Media {
     Screen(u64),
     /// Só o som da tela: a tela segue sem ele.
     Sound(u64),
+    /// A captura de reserva de "Trocar janela ou tela" mandou o primeiro quadro.
+    Ready(u64),
     Camera(u64),
 }
 
@@ -51,6 +53,9 @@ struct Screen {
     /// A mesma fonte segue entre trocas de janela e de qualidade.
     video: NativeVideoSource,
     capture: Capture,
+    /// A captura que vai substituir `capture` quando mandar o primeiro quadro. Se o seletor do
+    /// sistema for cancelado, ela some e a antiga segue.
+    pending: Option<(u64, Capture)>,
     track: LocalVideoTrack,
     sound: Option<Sound>,
 }
@@ -115,6 +120,7 @@ impl Engine {
                 quality,
                 video.clone(),
                 stopper(stopped, Media::Screen(id)),
+                None,
             );
             let track =
                 LocalVideoTrack::create_video_track("tela", RtcVideoSource::Native(video.clone()));
@@ -138,6 +144,7 @@ impl Engine {
                 share,
                 video,
                 capture,
+                pending: None,
                 track,
                 sound,
             });
@@ -148,22 +155,30 @@ impl Engine {
         let mut retry_sound = !screen.share.sound;
         if screen.share.source != share.source {
             screen.id = self.published.next();
+            screen.pending = None;
             screen.capture = Capture::start(
                 share.source,
                 quality,
                 screen.video.clone(),
                 stopper(stopped, Media::Screen(screen.id)),
+                None,
             );
-            // No Windows o som é o do programa da janela: muda junto.
-            if cfg!(windows)
-                && let Some(sound) = screen.sound.take()
-            {
-                unpublish(&local, sound.track.sid()).await;
+            // No Windows o som é o do programa da janela: muda junto, e tenta de novo mesmo que
+            // tenha falhado com o programa anterior.
+            if cfg!(windows) {
+                if let Some(sound) = screen.sound.take() {
+                    unpublish(&local, sound.track.sid()).await;
+                }
                 retry_sound = true;
             }
         }
-        if screen.share.quality != quality {
+        let old = screen.share.quality;
+        let mut share = share;
+        if old != quality {
             screen.capture.set_quality(quality);
+            if let Some((_, pending)) = &screen.pending {
+                pending.set_quality(quality);
+            }
             // O SDK não muda o teto de bitrate de uma trilha publicada: vai uma trilha nova do
             // mesmo vídeo e só depois sai a velha, então quem assiste segue no palco.
             let track = LocalVideoTrack::create_video_track(
@@ -180,6 +195,11 @@ impl Engine {
                 }
                 Err(error) => {
                     log::warn!("troca de qualidade da tela: {error}");
+                    screen.capture.set_quality(old);
+                    if let Some((_, pending)) = &screen.pending {
+                        pending.set_quality(old);
+                    }
+                    share.quality = old;
                     self.media_error("Não deu para trocar a qualidade agora.");
                 }
             }
@@ -200,19 +220,22 @@ impl Engine {
         });
     }
 
-    /// Recomeça a captura da mesma fonte: no Wayland, o seletor do sistema aparece de novo.
+    /// Recomeça a captura da mesma fonte: no Wayland, o seletor do sistema aparece de novo. A
+    /// transmissão segue com a captura antiga até a nova mandar o primeiro quadro.
     pub(super) fn repick(&mut self, stopped: &Stopped) {
         let id = self.published.next();
         let Some(screen) = &mut self.published.screen else {
             return;
         };
-        screen.id = id;
-        screen.capture = Capture::start(
+        let ready = stopper(stopped, Media::Ready(id));
+        let capture = Capture::start(
             screen.share.source,
             screen.share.quality,
             screen.video.clone(),
             stopper(stopped, Media::Screen(id)),
+            Some(Box::new(move || ready(String::new()))),
         );
+        screen.pending = Some((id, capture));
     }
 
     /// Começa o som da tela sem esperar a captura: se ela não vingar, o aviso chega por `stopped`
@@ -336,10 +359,26 @@ impl Engine {
         let screen = self.published.screen.as_ref();
         let screen_id = screen.map(|screen| screen.id);
         let sound_id = screen.and_then(|screen| screen.sound.as_ref().map(|sound| sound.id));
+        let pending_id = screen.and_then(|screen| screen.pending.as_ref().map(|(id, _)| *id));
         match what {
             Media::Screen(id) if screen_id == Some(id) => {
                 self.stop_share(room).await;
                 self.media_error(why);
+            }
+            // Seletor cancelado ou janela nova que não abriu: segue a antiga.
+            Media::Screen(id) if pending_id == Some(id) => {
+                if let Some(screen) = &mut self.published.screen {
+                    screen.pending = None;
+                }
+            }
+            Media::Ready(id) if pending_id == Some(id) => {
+                if let Some(screen) = &mut self.published.screen
+                    && let Some((id, capture)) = screen.pending.take()
+                {
+                    capture.activate();
+                    screen.id = id;
+                    screen.capture = capture;
+                }
             }
             Media::Sound(id) if sound_id == Some(id) => {
                 let sound = self.published.screen.as_mut().and_then(|s| s.sound.take());

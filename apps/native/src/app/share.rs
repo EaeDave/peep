@@ -63,8 +63,10 @@ pub(super) fn heading(text: &'static str, cx: &App) -> Div {
         .child(text)
 }
 
-/// A maior resolução permitida para a fonte, quando a escolhida passa dela.
+/// A maior resolução permitida para a fonte, quando a escolhida passa dela, e o fps oferecido
+/// mais perto do salvo.
 pub(super) fn clamp(quality: Quality, source: Option<(u32, u32)>) -> Quality {
+    let quality = quality.sane();
     let height = HEIGHTS
         .iter()
         .rev()

@@ -546,6 +546,17 @@ impl Peep {
         self.poke(cx);
     }
 
+    pub fn camera_off(&mut self) {
+        let Some(room) = &self.room else {
+            return;
+        };
+        if let (Some(session), Some(snapshot)) = (&room.session, &room.snapshot)
+            && snapshot.camera
+        {
+            session.set_camera(false);
+        }
+    }
+
     pub fn drop_videos(&mut self) {
         if let Some(room) = &mut self.room {
             room.videos.clear();

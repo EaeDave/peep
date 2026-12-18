@@ -70,7 +70,10 @@ fn main() {
 
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
     let mut incoming = match platform::single::claim() {
-        Claim::First(incoming) => incoming,
+        Claim::First(incoming) => {
+            room::clean_leftover_sound();
+            incoming
+        }
         // O que já está rodando mostra a janela dele.
         Claim::Second => return,
     };
@@ -106,7 +109,11 @@ fn main() {
                 }
                 // Na bandeja ninguém vê vídeo: para de baixar; voltam quando a janela voltar.
                 if let Some(peep) = cx.global::<Shell>().peep.clone() {
-                    peep.update(cx, |peep, _| peep.drop_videos());
+                    peep.update(cx, |peep, _| {
+                        peep.drop_videos();
+                        // Ninguém vê a própria imagem pela bandeja: a câmera não fica ligada.
+                        peep.camera_off();
+                    });
                 }
             })
             .detach();
@@ -250,6 +257,8 @@ fn open_window(cx: &mut App) {
 fn quit(cx: &mut App) {
     // Solto, o ícone sai da bandeja na hora (no Windows ficaria até passar o mouse por cima).
     cx.global_mut::<Shell>().tray = None;
+    // O processo sai sem esperar a thread do som da tela, que tiraria a fonte virtual dele.
+    room::release_sound();
     let in_room = cx
         .global::<Shell>()
         .peep
