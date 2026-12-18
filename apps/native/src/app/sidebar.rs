@@ -238,21 +238,32 @@ impl Peep {
                 })
                 .into_any_element(),
             Some(Ok(server)) => {
-                // A sala recém-criada só entra na lista na próxima consulta: aparece já.
-                let unlisted = self
-                    .room
-                    .as_ref()
-                    .filter(|open| !server.rooms.iter().any(|room| room.code == open.code))
-                    .map(|open| Room {
-                        code: open.code.clone(),
-                        name: String::new(),
-                        fixed: false,
-                        people: Vec::new(),
-                    });
+                // A sala recém-criada só entra na lista na próxima consulta: aparece já. A privada
+                // nunca entra: fica aqui enquanto o app a guarda.
+                let mut unlisted: Vec<Room> = Vec::new();
+                let codes = self.private.as_ref().map(|private| &private.code);
+                for code in codes
+                    .into_iter()
+                    .chain(self.room.as_ref().map(|open| &open.code))
+                {
+                    let listed = server
+                        .rooms
+                        .iter()
+                        .chain(&unlisted)
+                        .any(|room| &room.code == code);
+                    if !listed {
+                        unlisted.push(Room {
+                            code: code.clone(),
+                            name: String::new(),
+                            fixed: false,
+                            people: Vec::new(),
+                        });
+                    }
+                }
                 let blocks: Vec<_> = server
                     .rooms
                     .iter()
-                    .chain(unlisted.as_ref())
+                    .chain(&unlisted)
                     .map(|room| self.room_block(room, rail, window, cx))
                     .collect();
                 v_flex()
@@ -269,12 +280,13 @@ impl Peep {
             .w_full()
             .h(BAR - px(1.))
             .rounded_none();
+        let guest = self.is_guest();
         let saved: Vec<_> = self
             .config
             .servers
             .iter()
             .map(|saved| {
-                let current = self.config.is_current(&saved.api_url);
+                let current = !guest && self.config.is_current(&saved.api_url);
                 (saved.api_url.clone(), saved.label().to_string(), current)
             })
             .collect();
@@ -310,12 +322,15 @@ impl Peep {
                     this.open_connect(window, cx)
                 }))
         };
-        let create = Button::new("criar-sala")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::Plus))
-            .tooltip("Criar sala")
-            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
+        // O convidado não cria salas: só tem a do link.
+        let create = (!guest).then(|| {
+            Button::new("criar-sala")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Plus))
+                .tooltip("Criar sala")
+                .dropdown_menu(self.create_menu(cx))
+        });
         v_flex()
             .w(if rail { RAIL } else { SIDEBAR })
             .h_full()
@@ -351,7 +366,7 @@ impl Peep {
                     .overflow_y_scroll()
                     .p_2()
                     .child(if rail {
-                        h_flex().justify_center().pb_1().child(create)
+                        h_flex().justify_center().pb_1().children(create)
                     } else {
                         h_flex()
                             .justify_between()
@@ -361,7 +376,7 @@ impl Peep {
                             .font_semibold()
                             .text_color(muted)
                             .child("Salas")
-                            .child(create)
+                            .children(create)
                     })
                     .child(rooms),
             )
@@ -391,7 +406,13 @@ impl Peep {
             .ghost()
             .selected(open.is_some())
             .on_click(cx.listener(move |this, _, _, cx| this.enter(code.clone(), cx)));
-        let icon = Icon::new(IconName::Volume2).text_color(muted);
+        let private = self.private_of(&room.code).is_some();
+        let icon = Icon::new(if private {
+            IconName::Lock
+        } else {
+            IconName::Volume2
+        })
+        .text_color(muted);
         if rail {
             return enter
                 .size(px(40.))

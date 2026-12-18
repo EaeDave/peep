@@ -270,6 +270,29 @@ impl Config {
         same(api_url, &self.api_url)
     }
 
+    /// O site onde abre o link de uma sala do servidor `api_url`: o `webUrl` que o instalador
+    /// gravou, se for o servidor dele; senão a origem da API.
+    pub fn site_of(&self, api_url: &str) -> String {
+        // shortcut: o instalador grava um `webUrl` só, junto com o primeiro servidor da lista;
+        // guardar o site de cada servidor quando a room-api passar a dizer o dela.
+        let installed = self
+            .servers
+            .first()
+            .is_some_and(|first| same(&first.api_url, api_url));
+        match self.other.get("webUrl").and_then(serde_json::Value::as_str) {
+            Some(web) if installed && !web.is_empty() => web.trim_end_matches('/').to_owned(),
+            _ => crate::link::origin(api_url).to_owned(),
+        }
+    }
+
+    /// O servidor salvo cujo site é `site`: o link do site não diz a room-api.
+    pub fn api_of_site(&self, site: &str) -> Option<String> {
+        self.servers
+            .iter()
+            .find(|saved| same(&self.site_of(&saved.api_url), site))
+            .map(|saved| saved.api_url.clone())
+    }
+
     /// Guarda o nome que o servidor atual deu a si mesmo. Devolve se mudou.
     pub fn name_current(&mut self, name: &str) -> bool {
         let current = self.api_url.clone();
@@ -467,6 +490,31 @@ mod tests {
         assert_eq!(saved["webUrl"], "https://w");
         assert_eq!(Config::load(&path), config);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_site_is_the_installed_web_url_or_the_api_origin() {
+        let mut config: Config = serde_json::from_str(
+            r#"{"apiUrl":"https://api.a.b","inviteSecret":"s","webUrl":"https://a.b/"}"#,
+        )
+        .unwrap();
+        config.remember_current();
+        config.add_server("http://127.0.0.1:8097/".into(), "2".into(), "");
+        assert_eq!(config.site_of("https://api.a.b"), "https://a.b");
+        assert_eq!(
+            config.site_of("http://127.0.0.1:8097"),
+            "http://127.0.0.1:8097"
+        );
+        assert_eq!(config.site_of("https://x.y/api"), "https://x.y");
+        assert_eq!(
+            config.api_of_site("https://A.B").as_deref(),
+            Some("https://api.a.b")
+        );
+        assert_eq!(
+            config.api_of_site("http://127.0.0.1:8097").as_deref(),
+            Some("http://127.0.0.1:8097/")
+        );
+        assert_eq!(config.api_of_site("https://outro.site"), None);
     }
 
     #[test]

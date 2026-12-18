@@ -139,6 +139,7 @@ impl Peep {
         let Some(room) = &self.room else {
             return div();
         };
+        let private = self.private_of(&room.code).is_some();
         let watching = Presence::new("assistindo", room.watching.is_some())
             .transition(theme::motion())
             .sample(window, cx)
@@ -228,7 +229,15 @@ impl Peep {
                     .tooltip("Lateral")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
-            .child(Icon::new(IconName::Volume2).small().text_color(muted))
+            .child(
+                Icon::new(if private {
+                    IconName::Lock
+                } else {
+                    IconName::Volume2
+                })
+                .small()
+                .text_color(muted),
+            )
             .child(
                 div()
                     .flex_1()
@@ -244,9 +253,22 @@ impl Peep {
                 Button::new("convite")
                     .ghost()
                     .icon(Icon::new(IconName::UserPlus))
-                    .tooltip("Copiar código da sala")
+                    .tooltip(if private {
+                        "Copiar link"
+                    } else {
+                        "Copiar código da sala"
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.copy_invite(window, cx))),
             )
+            .when(private, |bar| {
+                bar.child(
+                    Button::new("trocar-link")
+                        .ghost()
+                        .icon(Icon::new(IconName::RefreshCw))
+                        .tooltip("Trocar link")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_link(window, cx))),
+                )
+            })
             .child(self.chat_button(cx))
             .child(self.fullscreen_button("tela-cheia", full, cx));
         v_flex().child(bar).child(body)

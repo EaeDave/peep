@@ -1,8 +1,9 @@
-//! O Início: quem está ao vivo, criar sala e entrar com código.
+//! O Início: quem está ao vivo, criar sala e entrar com link.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     Context, Div, InteractiveElement as _, ParentElement as _, SharedString,
@@ -100,7 +101,7 @@ impl Peep {
                     .children(cards)
                     .child(div().h_4())
             })
-            .child(title().child("Entrar com código"))
+            .child(title().child("Entrar com link"))
             .child(
                 h_flex()
                     .gap_2()
@@ -111,7 +112,7 @@ impl Peep {
                             .child(Input::new(&self.code).large()),
                     )
                     .child(
-                        Button::new("entrar-codigo")
+                        Button::new("entrar-link")
                             .outline()
                             .h(px(38.)) // a altura do campo ao lado
                             .px_4()
@@ -152,12 +153,19 @@ impl Peep {
                             .font_semibold()
                             .child("Início"),
                     )
-                    .child(
-                        Button::new("criar")
-                            .primary()
-                            .label("Criar sala")
-                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
-                    ),
+                    // O convidado não cria salas: só tem a do link.
+                    .when(!self.is_guest(), |bar| {
+                        bar.child(
+                            Button::new("criar")
+                                .primary()
+                                .label("Criar sala")
+                                .dropdown_caret(true)
+                                .dropdown_menu_with_anchor(
+                                    gpui_kit::Anchor::TopRight,
+                                    self.create_menu(cx),
+                                ),
+                        )
+                    }),
             )
             .child(
                 div()

@@ -10,26 +10,44 @@ use futures::channel::mpsc::{self, UnboundedReceiver};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// Mostrar a janela. `activation_token` é o XDG_ACTIVATION_TOKEN de quem abriu: com ele o
-    /// Wayland deixa a janela pegar o foco.
-    Open { activation_token: Option<String> },
+    /// Wayland deixa a janela pegar o foco. `link` é o `peep://` com que o sistema abriu o app.
+    Open {
+        activation_token: Option<String>,
+        link: Option<String>,
+    },
 }
 
 impl Message {
     /// O pedido desta abertura.
-    fn from_env() -> Self {
-        Self::decode(&std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default())
+    fn from_env(link: Option<&str>) -> Self {
+        Self::Open {
+            activation_token: std::env::var("XDG_ACTIVATION_TOKEN")
+                .ok()
+                .filter(|token| !token.trim().is_empty()),
+            link: link.map(str::to_owned),
+        }
     }
 
-    /// O pedido como texto, o argumento do método no D-Bus e o conteúdo do pipe: o token, ou
-    /// nada sem token.
-    fn encode(&self) -> &str {
-        let Self::Open { activation_token } = self;
-        activation_token.as_deref().unwrap_or_default()
+    /// O pedido como texto, o argumento do método no D-Bus e o conteúdo do pipe: o token e o
+    /// link, um por linha; vazio é nada.
+    fn encode(&self) -> String {
+        let Self::Open {
+            activation_token,
+            link,
+        } = self;
+        let token = activation_token.as_deref().unwrap_or_default();
+        match link {
+            Some(link) => format!("{token}\n{link}"),
+            None => token.to_owned(),
+        }
     }
 
     fn decode(text: &str) -> Self {
+        let (token, link) = text.split_once('\n').unwrap_or((text, ""));
+        let some = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         Self::Open {
-            activation_token: Some(text.trim().to_owned()).filter(|token| !token.is_empty()),
+            activation_token: some(token),
+            link: some(link),
         }
     }
 }
@@ -57,10 +75,10 @@ impl Incoming {
 #[cfg(target_os = "linux")]
 const PATH: &str = "/app/peep/Peep";
 
-/// Fica com a instância, ou entrega o pedido de abrir à que já existe. Sem D-Bus de sessão o app
-/// roda sem essa garantia.
+/// Fica com a instância, ou entrega o pedido de abrir (com o `link`) à que já existe. Sem D-Bus
+/// de sessão o app roda sem essa garantia.
 #[cfg(target_os = "linux")]
-pub fn claim() -> Claim {
+pub fn claim(link: Option<&str>) -> Claim {
     use futures::executor::block_on;
 
     let (sender, messages) = mpsc::unbounded();
@@ -81,7 +99,7 @@ pub fn claim() -> Claim {
             _bus: Some(bus),
         }),
         Err(zbus::Error::NameTaken) => {
-            let message = Message::from_env();
+            let message = Message::from_env(link);
             let delivered = block_on(async {
                 zbus::Connection::session()
                     .await?
@@ -122,15 +140,15 @@ impl Instance {
     }
 }
 
-/// Fica com a instância, ou entrega o pedido de abrir à que já existe. Se o pipe não sai por
-/// outro motivo, o app roda sem essa garantia.
+/// Fica com a instância, ou entrega o pedido de abrir (com o `link`) à que já existe. Se o pipe
+/// não sai por outro motivo, o app roda sem essa garantia.
 #[cfg(windows)]
-pub fn claim() -> Claim {
+pub fn claim(link: Option<&str>) -> Claim {
     let (sender, messages) = mpsc::unbounded();
     match pipe::serve(sender) {
         Ok(()) => Claim::First(Incoming { messages }),
         Err(error) if error.raw_os_error() == Some(pipe::TAKEN) => {
-            if let Err(error) = pipe::deliver(&Message::from_env()) {
+            if let Err(error) = pipe::deliver(&Message::from_env(link)) {
                 log::error!("o Peep já está aberto, mas não respondeu: {error}");
             }
             Claim::Second
@@ -174,7 +192,7 @@ mod pipe {
     /// O erro de criar a primeira instância de um pipe que já existe.
     pub const TAKEN: i32 = ERROR_ACCESS_DENIED.0 as i32;
 
-    /// Maior pedido aceito: um token de ativação cabe com folga.
+    /// Maior pedido aceito: um token de ativação e um link cabem com folga.
     const LIMIT: u64 = 4096;
 
     /// O nome do pipe do usuário `sid`. O SID, e não o nome, para não cruzar com outra conta.
@@ -338,18 +356,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_message_carries_the_activation_token_or_nothing() {
-        let token = Message::Open {
-            activation_token: Some("kwin-42_TIME1234".into()),
+    fn the_message_carries_the_activation_token_and_the_link_or_nothing() {
+        let open = |token: Option<&str>, link: Option<&str>| Message::Open {
+            activation_token: token.map(str::to_owned),
+            link: link.map(str::to_owned),
         };
+        let token = open(Some("kwin-42_TIME1234"), None);
         assert_eq!(token.encode(), "kwin-42_TIME1234");
-        assert_eq!(Message::decode(token.encode()), token);
-        let none = Message::Open {
-            activation_token: None,
-        };
+        assert_eq!(Message::decode(&token.encode()), token);
+        let none = open(None, None);
         assert_eq!(none.encode(), "");
         assert_eq!(Message::decode(""), none);
         // Um token vazio ou só de espaço não é token.
         assert_eq!(Message::decode(" \n"), none);
+        let link = open(None, Some("peep://s/abc?api=x"));
+        assert_eq!(Message::decode(&link.encode()), link);
+        let both = open(Some("t"), Some("peep://s/abc?api=x"));
+        assert_eq!(Message::decode(&both.encode()), both);
     }
 }
