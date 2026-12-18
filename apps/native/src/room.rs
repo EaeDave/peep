@@ -5,8 +5,20 @@
 // arquivo por `#[path]`.
 #[path = "room/audio.rs"]
 mod audio;
+#[path = "room/camera.rs"]
+mod camera;
 #[path = "room/device.rs"]
 mod device;
+// Só a janela usa: o peep-eco inclui este arquivo e não tem painel.
+#[allow(dead_code)]
+#[path = "room/picker.rs"]
+mod picker;
+#[path = "room/publish.rs"]
+mod publish;
+#[path = "room/share.rs"]
+mod share;
+#[path = "room/sound.rs"]
+mod sound;
 #[path = "room/video.rs"]
 mod video;
 
@@ -32,6 +44,12 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use self::audio::{Audio, FRAME, RATE, Tone};
+use self::camera::Preview;
+#[allow(unused_imports)]
+pub use self::picker::{Candidate, HEIGHTS, RATES, allowed, candidates, portal};
+use self::publish::{Media, Published};
+pub use self::share::{Quality, Source};
+pub use self::sound::{clean_leftovers as clean_leftover_sound, release as release_sound};
 use self::video::{Decoder, Slot};
 pub use self::video::{Feed, Picture};
 use crate::api::RUNTIME;
@@ -108,6 +126,28 @@ pub struct Snapshot {
     pub mic_error: Option<String>,
     /// Por que não ouço ninguém, quando não foi escolha minha: sem saída de som, ou ela parou.
     pub output_error: Option<String>,
+    /// A tela que estou transmitindo, desde o pedido (a publicação leva um instante).
+    pub sharing: Option<Sharing>,
+    /// Câmera ligada, desde o pedido.
+    pub camera: bool,
+    /// O último problema com tela, som da tela ou câmera, numerado para a janela avisar cada um
+    /// uma vez só.
+    pub media_error: Option<(u64, String)>,
+}
+
+/// O que transmitir da tela.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Share {
+    pub source: Source,
+    pub quality: Quality,
+    pub sound: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sharing {
+    pub share: Share,
+    /// Largura e altura da fonte, depois do primeiro quadro.
+    pub size: Option<(u32, u32)>,
 }
 
 /// Uma mensagem de dados da sala (o chat usa).
@@ -127,6 +167,12 @@ enum Command {
     /// Leva junto o `Slot` de quem soltou: um `Watch` novo da mesma pessoa pode ter chegado antes.
     Unwatch(String, Feed, Arc<Slot>),
     Size(String, Feed, (u32, u32)),
+    /// Começa a transmitir a tela, ou troca o que está indo.
+    Share(Share),
+    /// Abre o seletor do sistema de novo para trocar o que vai na transmissão.
+    Repick,
+    StopShare,
+    Camera(bool),
     Publish(Vec<u8>, Option<String>),
 }
 
@@ -167,6 +213,9 @@ impl Session {
             deafened: options.deafened,
             mic_error: None,
             output_error: None,
+            sharing: None,
+            camera: false,
+            media_error: None,
         });
         RUNTIME.spawn(async move {
             let mut engine = Engine::new(state, &options);
@@ -176,6 +225,8 @@ impl Session {
             engine.state.send_modify(|snapshot| {
                 snapshot.link = Link::Closed(reason);
                 snapshot.members.clear();
+                snapshot.sharing = None;
+                snapshot.camera = false;
             });
         });
         Self {
@@ -216,6 +267,23 @@ impl Session {
         self.commands
             .send(Command::StreamVolume(identity.to_owned(), volume))
             .ok();
+    }
+
+    /// Transmite a tela, ou troca a fonte, a qualidade ou o som da que já está indo.
+    pub fn share(&self, share: Share) {
+        self.commands.send(Command::Share(share)).ok();
+    }
+
+    pub fn repick(&self) {
+        self.commands.send(Command::Repick).ok();
+    }
+
+    pub fn stop_share(&self) {
+        self.commands.send(Command::StopShare).ok();
+    }
+
+    pub fn set_camera(&self, on: bool) {
+        self.commands.send(Command::Camera(on)).ok();
     }
 
     /// Começa a baixar a tela (com o som dela) ou a câmera de `identity`. Só o que alguém assiste
@@ -339,6 +407,10 @@ struct Engine {
     saved_streams: HashMap<String, f32>,
     /// O que a janela está mostrando, por pessoa e vídeo.
     watching: HashMap<(String, Feed), Watching>,
+    /// A tela e a câmera que eu transmito.
+    published: Published,
+    /// Onde a câmera põe a minha própria imagem, quando a janela mostra.
+    preview: Preview,
 }
 
 impl Engine {
@@ -358,6 +430,8 @@ impl Engine {
             stream_volumes: HashMap::new(),
             saved_streams: HashMap::new(),
             watching: HashMap::new(),
+            published: Published::default(),
+            preview: Preview::default(),
         };
         engine.sync_mic();
         engine
@@ -456,6 +530,11 @@ impl Engine {
                 log::warn!("mensagem de dados descartada: a sala ainda não conectou");
                 return;
             }
+            // A janela só oferece tela e câmera com a sala conectada.
+            Command::Share(_) | Command::Repick | Command::StopShare | Command::Camera(_) => {
+                log::warn!("tela ou câmera pedida antes de a sala conectar");
+                return;
+            }
         }
         self.sync_mic();
     }
@@ -551,13 +630,22 @@ impl Engine {
         let local = room.local_participant();
         let publish = local.publish_track(track, options);
         tokio::pin!(publish);
+        // Tela, câmera e dados pedidos nesse meio tempo esperam a publicação acabar.
+        let mut waiting = Vec::new();
         let published = loop {
             tokio::select! {
                 published = &mut publish => break published,
-                command = commands.recv() => {
-                    self.apply(command?);
-                    self.reconcile(room);
-                }
+                command = commands.recv() => match command? {
+                    command @ (Command::Share(_)
+                    | Command::Repick
+                    | Command::StopShare
+                    | Command::Camera(_)
+                    | Command::Publish(..)) => waiting.push(command),
+                    command => {
+                        self.apply(command);
+                        self.reconcile(room);
+                    }
+                },
             }
         };
         if let Err(error) = published {
@@ -566,9 +654,13 @@ impl Engine {
             self.mic_failed("Não deu para publicar o microfone nesta sala.");
         }
 
+        let (media, mut stopped) = mpsc::unbounded_channel::<(Media, String)>();
         let mut voices = HashMap::new();
         // Os envios de dados em andamento: soltos aqui, os que faltam são cancelados.
         let mut sending = JoinSet::new();
+        for command in waiting {
+            self.act(room, command, &media, &mut sending).await;
+        }
         let mut dirty = true;
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -577,22 +669,15 @@ impl Engine {
         let mut beat = tokio::time::interval(Duration::from_millis(10));
         loop {
             tokio::select! {
-                command = commands.recv() => match command? {
-                    Command::Publish(payload, topic) => {
-                        let local = room.local_participant();
-                        let packet = DataPacket { payload, topic, reliable: true, ..Default::default() };
-                        sending.spawn(async move {
-                            if let Err(error) = local.publish_data(packet).await {
-                                log::warn!("envio de dados: {error}");
-                            }
-                        });
+                command = commands.recv() => {
+                    let command = command?;
+                    let data = matches!(command, Command::Publish(..));
+                    self.act(room, command, &media, &mut sending).await;
+                    if data {
                         continue;
                     }
-                    command => {
-                        self.apply(command);
-                        self.reconcile(room);
-                    }
-                },
+                }
+                Some((what, why)) = stopped.recv() => self.media_stopped(room, what, why).await,
                 Some(_) = sending.join_next(), if !sending.is_empty() => continue,
                 event = events.recv() => match event {
                     None => return Some(LOST.to_owned()),
@@ -660,6 +745,7 @@ impl Engine {
                     if dirty || self.audio.voice().0 > 0.0 {
                         dirty = self.refresh(room, &mut levels);
                     }
+                    self.sync_source_size();
                     continue;
                 }
                 _ = beat.tick(), if tone.is_some() => {
@@ -675,9 +761,50 @@ impl Engine {
         }
     }
 
+    /// Um comando com a sala pronta. A publicação de tela e câmera leva um instante: os outros
+    /// comandos esperam na fila, e o som segue nas threads dele.
+    async fn act(
+        &mut self,
+        room: &Room,
+        command: Command,
+        media: &publish::Stopped,
+        sending: &mut JoinSet<()>,
+    ) {
+        match command {
+            Command::Publish(payload, topic) => {
+                let local = room.local_participant();
+                let packet = DataPacket {
+                    payload,
+                    topic,
+                    reliable: true,
+                    ..Default::default()
+                };
+                sending.spawn(async move {
+                    if let Err(error) = local.publish_data(packet).await {
+                        log::warn!("envio de dados: {error}");
+                    }
+                });
+            }
+            Command::Share(share) => self.share(room, share, media).await,
+            Command::Repick => self.repick(media),
+            Command::StopShare => self.stop_share(room).await,
+            Command::Camera(on) => self.set_camera(room, on, media).await,
+            command => {
+                self.apply(command);
+                self.reconcile(room);
+            }
+        }
+    }
+
     /// Assina a voz de todos, e a tela, o som dela e a câmera só de quem a janela mostra. Começa a
     /// decodificar o que acabou de ser assinado e pede a camada do tamanho em que aparece.
     fn reconcile(&mut self, room: &Room) {
+        let me = (
+            room.local_participant().identity().to_string(),
+            Feed::Camera,
+        );
+        *self.preview.lock().unwrap() =
+            self.watching.get(&me).map(|watching| watching.slot.clone());
         for participant in room.remote_participants().into_values() {
             let identity = participant.identity().to_string();
             for publication in participant.track_publications().into_values() {

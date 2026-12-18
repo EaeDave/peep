@@ -39,7 +39,10 @@ use livekit::webrtc::prelude::{
     I420Buffer, RtcVideoSource, VideoFrame, VideoResolution, VideoRotation,
 };
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use room::{Feed, Join, Link, Lost, Member, MicSource, Options, Render, Session, Snapshot, Watch};
+use room::{
+    Feed, Join, Link, Lost, Member, MicSource, Options, Quality, Render, Session, Share, Snapshot,
+    Source, Watch,
+};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -355,6 +358,278 @@ async fn video(
     Ok(())
 }
 
+/// Quadros convertidos por segundo em `watch` ao longo de 2 s.
+async fn rate(watch: &Watch) -> f64 {
+    let start = (watch.decoded(), std::time::Instant::now());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    (watch.decoded() - start.0) as f64 / start.1.elapsed().as_secs_f64()
+}
+
+/// A Ana transmite a tela de teste pelo motor e a Bia assiste: resolução e fps seguem a escolha,
+/// a troca no meio não tira a Bia do palco, e parar some com a tela. A câmera de verdade só com
+/// `PEEP_ECO_CAMERA=1`, para não acender a câmera de quem roda o teste sem querer.
+async fn share(
+    checks: &mut Checks,
+    ana: &Session,
+    ana_state: &mut watch::Receiver<Snapshot>,
+    bia: &Session,
+    state: &mut watch::Receiver<Snapshot>,
+) {
+    let mut chosen = Share {
+        source: Source::Test,
+        quality: Quality {
+            height: 720,
+            fps: 30,
+        },
+        sound: false,
+    };
+    ana.share(chosen);
+    let known = until(ana_state, |s| {
+        s.sharing
+            .is_some_and(|sharing| sharing.size == Some((2560, 1440)))
+    })
+    .await;
+    let seen = until(state, |s| named(s, "Ana").is_some_and(|ana| ana.screen)).await;
+    checks.check(
+        "a Ana transmite e a Bia vê",
+        known && seen,
+        format!(
+            "fonte {:?}",
+            ana_state.borrow().sharing.and_then(|s| s.size)
+        ),
+    );
+    let Some(ana_id) = named(&state.borrow(), "Ana").map(|ana| ana.identity.clone()) else {
+        return;
+    };
+    let screen = bia.watch(&ana_id, Feed::Screen);
+    let size = frame(&screen, |_, _| true).await;
+    let fps = rate(&screen).await;
+    checks.check(
+        "720p a 30 fps chega assim",
+        size == Some((1280, 720)) && (24.0..=33.0).contains(&fps),
+        format!("{size:?}, {fps:.1} fps"),
+    );
+
+    chosen.quality = Quality {
+        height: 1080,
+        fps: 60,
+    };
+    ana.share(chosen);
+    let size = frame(&screen, |width, _| width == 1920).await;
+    let fps = rate(&screen).await;
+    checks.check(
+        "trocar para 1080p a 60 fps no meio vale sem sair do palco",
+        size == Some((1920, 1080)) && fps >= 45.0,
+        format!("{size:?}, {fps:.1} fps"),
+    );
+
+    ana.repick();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let fps = rate(&screen).await;
+    checks.check(
+        "trocar a fonte segue na mesma transmissão",
+        fps >= 45.0,
+        format!("{fps:.1} fps"),
+    );
+    drop(screen);
+
+    ana.stop_share();
+    let gone = until(state, |s| named(s, "Ana").is_some_and(|ana| !ana.screen)).await;
+    let off = ana_state.borrow().sharing.is_none();
+    checks.check("parar tira a tela da sala", gone && off, "sem tela");
+
+    if std::env::var_os("PEEP_ECO_CAMERA").is_none() {
+        println!("pulado câmera de verdade: rode com PEEP_ECO_CAMERA=1");
+        return;
+    }
+    ana.set_camera(true);
+    let seen = until(state, |s| named(s, "Ana").is_some_and(|ana| ana.camera)).await;
+    let camera = bia.watch(&ana_id, Feed::Camera);
+    let size = frame(&camera, |_, _| true).await;
+    checks.check(
+        "a câmera da Ana chega",
+        seen && size.is_some(),
+        format!("{size:?}"),
+    );
+    ana.set_camera(false);
+    let off = until(state, |s| named(s, "Ana").is_some_and(|ana| !ana.camera)).await;
+    checks.check("desligar a câmera tira da sala", off, "sem câmera");
+}
+
+/// O Edu pede a tela no instante em que a sala conecta, enquanto o microfone ainda publica: o
+/// pedido espera e vale.
+async fn share_on_arrival(
+    checks: &mut Checks,
+    code: &str,
+    state: &mut watch::Receiver<Snapshot>,
+) -> Result<()> {
+    let options = Options {
+        muted: false,
+        deafened: false,
+        mic: MicSource::Tone(550.0),
+        volumes: HashMap::new(),
+        stream_volumes: HashMap::new(),
+    };
+    let edu = Session::start(join(code, "Edu").await?, options, tap().0);
+    let mut edu_state = edu.snapshot();
+    until(&mut edu_state, |s| s.link == Link::Connected).await;
+    edu.share(Share {
+        source: Source::Test,
+        quality: Quality {
+            height: 720,
+            fps: 30,
+        },
+        sound: false,
+    });
+    let seen = until(state, |s| named(s, "Edu").is_some_and(|edu| edu.screen)).await;
+    checks.check(
+        "tela pedida logo ao entrar não se perde",
+        seen,
+        format!(
+            "sharing {:?}",
+            edu_state.borrow().sharing.map(|s| s.share.quality)
+        ),
+    );
+    drop(edu);
+    until(state, |s| named(s, "Edu").is_none()).await;
+    Ok(())
+}
+
+/// O som da tela da Ana pelo PipeWire. Mexe no PipeWire de quem roda: só num PipeWire de teste
+/// (`XDG_RUNTIME_DIR` próprio), com `PEEP_ECO_SOM=chega` quando algo toca 660 Hz nele, ou
+/// `PEEP_ECO_SOM=falha` com um `pactl` que trava no PATH. Nos dois casos a tela começa na hora.
+async fn screen_sound(
+    checks: &mut Checks,
+    ana: &Session,
+    ana_state: &mut watch::Receiver<Snapshot>,
+    bia: &Session,
+    state: &mut watch::Receiver<Snapshot>,
+    ear: &mut Ear,
+) {
+    let Some(expect) = std::env::var("PEEP_ECO_SOM").ok() else {
+        println!("pulado som da tela: rode num PipeWire de teste com PEEP_ECO_SOM=chega ou falha");
+        return;
+    };
+    room::clean_leftover_sound();
+    ana.share(Share {
+        source: Source::Test,
+        quality: Quality {
+            height: 720,
+            fps: 30,
+        },
+        sound: true,
+    });
+    let start = std::time::Instant::now();
+    let seen = until(state, |s| named(s, "Ana").is_some_and(|ana| ana.screen)).await;
+    let Some(ana_id) = named(&state.borrow(), "Ana").map(|ana| ana.identity.clone()) else {
+        checks.check("com som pedido, a tela começa", false, "a Ana não aparece");
+        return;
+    };
+    let screen = bia.watch(&ana_id, Feed::Screen);
+    let size = frame(&screen, |_, _| true).await;
+    let took = start.elapsed();
+    checks.check(
+        "com som pedido, a tela começa sem esperar o PipeWire",
+        seen && size.is_some() && took < Duration::from_secs(3),
+        format!("{size:?} em {took:.1?}"),
+    );
+    if expect == "falha" {
+        let warned = until(ana_state, |s| {
+            s.media_error
+                .as_ref()
+                .is_some_and(|(_, why)| why.starts_with("A tela segue sem som"))
+        })
+        .await;
+        let fps = rate(&screen).await;
+        let why = ana_state.borrow().media_error.clone().map(|(_, why)| why);
+        checks.check(
+            "PipeWire travado: a tela segue sem som e avisa",
+            warned && ana_state.borrow().sharing.is_some() && fps >= 24.0,
+            format!("{why:?}, {fps:.1} fps"),
+        );
+    } else {
+        let mut last = Vec::new();
+        let heard = tokio::time::timeout(LIMIT, async {
+            loop {
+                last = listen(&mut ear.heard, 1.0).await;
+                if (peak(&last) - 660.0).abs() <= 4.0 && dbfs(&last) > -50.0 {
+                    return;
+                }
+            }
+        })
+        .await;
+        checks.check(
+            "o som da tela da Ana chega à Bia",
+            heard.is_ok(),
+            format!(
+                "pico em {:.0} Hz, {:.1} dBFS, aviso {:?}",
+                peak(&last),
+                dbfs(&last),
+                ana_state.borrow().media_error
+            ),
+        );
+        // O gravador do PipeWire morre: a tela segue e avisa.
+        let recorder = format!("pw-record --raw --target peep_tela_{}", std::process::id());
+        std::process::Command::new("pkill")
+            .args(["-f", &recorder])
+            .status()
+            .ok();
+        let warned = until(ana_state, |s| {
+            s.media_error
+                .as_ref()
+                .is_some_and(|(_, why)| why.contains("gravador do PipeWire parou"))
+        })
+        .await;
+        let fps = rate(&screen).await;
+        checks.check(
+            "gravador do PipeWire morto: a tela segue sem som e avisa",
+            warned && fps >= 24.0,
+            format!("{:?}, {fps:.1} fps", ana_state.borrow().media_error),
+        );
+
+        // Transmitindo com som de novo, o app sai: a fonte virtual sai na hora, sem esperar a
+        // thread do som.
+        ana.stop_share();
+        until(ana_state, |s| s.sharing.is_none()).await;
+        ana.share(Share {
+            source: Source::Test,
+            quality: Quality {
+                height: 720,
+                fps: 30,
+            },
+            sound: true,
+        });
+        let modules = || {
+            std::process::Command::new("pactl")
+                .args(["list", "short", "modules"])
+                .output()
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .matches("peep_tela_")
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let loaded = tokio::time::timeout(LIMIT, async {
+            while modules() == 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .is_ok();
+        room::release_sound();
+        let left = modules();
+        checks.check(
+            "sair transmitindo tira a fonte virtual do PipeWire",
+            loaded && left == 0,
+            format!("carregada: {loaded}, sobraram {left}"),
+        );
+    }
+    drop(screen);
+    ana.stop_share();
+    until(state, |s| named(s, "Ana").is_some_and(|ana| !ana.screen)).await;
+}
+
 fn named<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a Member> {
     snapshot.members.iter().find(|member| member.name == name)
 }
@@ -640,6 +915,9 @@ async fn echo(checks: &mut Checks) -> Result<()> {
     checks.check("Bia deixa de ver a Ana falando", silent, "speaking: false");
 
     video(checks, &code, &bia, &mut state, &mut ear).await?;
+    share(checks, &ana, &mut ana_state, &bia, &mut state).await;
+    share_on_arrival(checks, &code, &mut state).await?;
+    screen_sound(checks, &ana, &mut ana_state, &bia, &mut state, &mut ear).await;
 
     drop(ana);
     let left = until(&mut state, |s| s.members.len() == 1).await;

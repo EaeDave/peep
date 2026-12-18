@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::room::Quality;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
@@ -25,9 +27,28 @@ pub struct Config {
     /// Quem está silenciado só para mim, na voz e no som da tela. Os volumes escolhidos ficam
     /// guardados.
     pub silenced: Vec<String>,
+    /// A última escolha do painel de compartilhar tela.
+    pub screen_share: ScreenChoice,
     /// Chaves que este app não usa (o app atual grava `webUrl`): voltam para o arquivo como vieram.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenChoice {
+    #[serde(flatten)]
+    pub quality: Quality,
+    pub sound: bool,
+}
+
+impl Default for ScreenChoice {
+    fn default() -> Self {
+        Self {
+            quality: Quality::default(),
+            sound: true,
+        }
+    }
 }
 
 impl Config {

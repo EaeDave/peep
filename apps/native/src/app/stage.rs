@@ -290,7 +290,8 @@ impl Peep {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, radius) = (theme.muted_foreground, theme.radius_lg);
+        let (muted, radius, background) =
+            (theme.muted_foreground, theme.radius_lg, theme.background);
         let ring = transition(
             (face.identity.clone(), "bloco"),
             if face.speaking { 1. } else { 0. },
@@ -333,6 +334,16 @@ impl Peep {
                         row.child(Icon::new(IconName::MicOff).small().text_color(muted))
                     }),
             )
+            // A minha tela não vira bloco (não assisto a mim mesmo): o selo fica no meu.
+            .when(face.me && face.screen, |tile| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .top_2()
+                        .left_2()
+                        .child(live_badge(background)),
+                )
+            })
             // Por cima do vídeo, para o anel de quem fala não ficar escondido.
             .child(
                 div()

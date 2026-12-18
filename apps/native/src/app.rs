@@ -1,6 +1,7 @@
 //! A janela: lateral com as salas, e no centro o Início ou a sala aberta.
 
 mod home;
+mod share;
 mod sidebar;
 mod stage;
 mod video;
@@ -80,7 +81,16 @@ fn events(before: Option<&Snapshot>, after: &Snapshot) -> Vec<Event> {
     found
 }
 
-actions!(peep, [ToggleSidebar, ToggleFullscreen, Back]);
+actions!(
+    peep,
+    [
+        ToggleSidebar,
+        ToggleFullscreen,
+        Back,
+        ToggleScreen,
+        ToggleCamera
+    ]
+);
 
 /// Em tela cheia, os controles somem depois disto sem mexer o mouse.
 const CONTROLS: Duration = Duration::from_secs(2);
@@ -207,6 +217,8 @@ struct Active {
     _chat: Vec<Subscription>,
     /// Leva as mensagens de dados da sala ao chat.
     _data: Option<Task<()>>,
+    /// O nome da janela ou tela que estou transmitindo; o seletor do Wayland não diz.
+    share_title: Option<SharedString>,
     _run: Task<()>,
 }
 
@@ -238,6 +250,8 @@ pub struct Peep {
     _saving: Option<Task<()>>,
     _connect_events: Option<Subscription>,
     _code_events: Subscription,
+    /// O painel de compartilhar aberto.
+    _share: Option<Subscription>,
 }
 
 impl Peep {
@@ -263,6 +277,7 @@ impl Peep {
             _saving: None,
             _connect_events: None,
             _code_events: code_events,
+            _share: None,
         };
         if this.config.ready() {
             this.poll(cx);
@@ -470,6 +485,7 @@ impl Peep {
             _data: None,
             watching: None,
             videos: HashMap::new(),
+            share_title: None,
             _run: run,
         });
         cx.notify();
@@ -506,7 +522,8 @@ impl Peep {
             .members
             .iter()
             .take(25)
-            .filter(|member| strip && !member.me && member.camera)
+            // A minha câmera aparece só no meu bloco da grade, não na faixa.
+            .filter(|member| strip && member.camera && (!member.me || room.watching.is_none()))
             .map(|member| (member.identity.clone(), Feed::Camera))
             .chain(room.watching.clone())
             .collect();
@@ -527,6 +544,16 @@ impl Peep {
     fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.toggle_fullscreen();
         self.poke(cx);
+    }
+
+    pub fn camera_off(&mut self) {
+        let Some(room) = &self.room else {
+            return;
+        };
+        // Sempre: um pedido de ligar ainda na fila do motor não aparece no `Snapshot`.
+        if let Some(session) = &room.session {
+            session.set_camera(false);
+        }
     }
 
     pub fn drop_videos(&mut self) {
@@ -642,6 +669,8 @@ impl Peep {
             return;
         };
         let title = format!("Peep · {}", room.label);
+        // O aviso de mídia anterior, antes de `room.snapshot` virar o novo.
+        let before = room.snapshot.as_ref().and_then(|s| s.media_error.clone());
         for event in events(room.snapshot.as_ref(), &snapshot) {
             let (sound, body) = match event {
                 Event::Entered => (Sound::SelfJoin, None),
@@ -702,6 +731,15 @@ impl Peep {
         let Some(room) = &mut self.room else {
             return;
         };
+        if let Some((_, why)) = snapshot
+            .media_error
+            .clone()
+            .filter(|now| Some(now) != before.as_ref())
+        {
+            cx.with_window(cx.entity_id(), |window, cx| {
+                window.push_notification(SharedString::from(why), cx)
+            });
+        }
         room.sliders
             .retain(|(identity, _), _| snapshot.members.iter().any(|m| &m.identity == identity));
         // Quem parou de transmitir, desligou a câmera ou saiu deixa o palco. Antes de conectar a
@@ -916,7 +954,10 @@ impl Render for Peep {
         self.sync_videos(window, cx);
         // O campo do Início e o botão Assistir somem ao entrar na sala e levam o foco junto: sem
         // foco, F e Esc não chegam à sala.
-        if self.room.is_some() && self.connect.is_none() && !self.focus.contains_focused(window, cx)
+        if self.room.is_some()
+            && self.connect.is_none()
+            && !window.has_active_dialog(cx)
+            && !self.focus.contains_focused(window, cx)
         {
             window.focus(&self.focus, cx);
         }
@@ -973,6 +1014,10 @@ impl Render for Peep {
                 this.toggle_fullscreen(window, cx)
             }))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleScreen, window, cx| this.toggle_screen(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleCamera, _, _| this.toggle_camera()))
             .size_full()
             .flex()
             .bg(background)
@@ -1060,6 +1105,9 @@ mod tests {
             deafened: false,
             mic_error: None,
             output_error: None,
+            sharing: None,
+            camera: false,
+            media_error: None,
         }
     }
 
