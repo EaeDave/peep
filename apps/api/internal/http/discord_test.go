@@ -44,7 +44,7 @@ func TestDiscordLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{APIKey: "key", APISecret: "secretsecretsecretsecretsecret12", InviteSecret: "inv", DiscordWebhookURL: discord.URL}
-	h := New(cfg, store, nil, chats).Handler()
+	h := New(cfg, store, &fakeLK{}, chats).Handler()
 	req := httptest.NewRequest("POST", "/rooms", strings.NewReader(`{"name":"Rafa @everyone"}`))
 	req.Header.Set("Authorization", "Bearer inv")
 	res := httptest.NewRecorder()
