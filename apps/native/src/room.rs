@@ -101,7 +101,6 @@ pub struct Snapshot {
 /// Uma mensagem de dados da sala (o chat usa).
 #[derive(Clone, Debug)]
 pub struct Data {
-    #[allow(dead_code)] // só o peep-eco confere quem mandou
     pub from: Option<String>,
     pub topic: Option<String>,
     pub payload: Vec<u8>,

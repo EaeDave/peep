@@ -425,7 +425,9 @@ impl Peep {
                             continue;
                         }
                         let delivered = target
-                            .update(cx, |chat, cx| chat.on_data(&packet.payload, cx))
+                            .update(cx, |chat, cx| {
+                                chat.on_data(&packet.payload, packet.from.as_deref(), cx)
+                            })
                             .is_ok();
                         if !delivered {
                             break;

@@ -170,13 +170,26 @@ fn inline_format(file: &File) -> Option<ImageFormat> {
     if file.size > INLINE_MAX {
         return None;
     }
+    // shortcut: GIF e WebP abrem fora do app; o GPUI guarda todo quadro sem limite e um arquivo
+    // pequeno pediria gigabytes. Mostrar dentro decodificando com limite, se a galera sentir falta.
     Some(match file.mime.as_str() {
         "image/png" => ImageFormat::Png,
         "image/jpeg" => ImageFormat::Jpeg,
-        "image/gif" => ImageFormat::Gif,
-        "image/webp" => ImageFormat::Webp,
         _ => return None,
     })
+}
+
+/// O cabeçalho diz o tamanho antes de decodificar: imagem enorme vira anexo em vez de encher a
+/// memória de todo mundo na sala.
+fn fits_in_memory(format: ImageFormat, bytes: &[u8]) -> bool {
+    const PIXELS_MAX: u64 = 16_000_000;
+    let format = match format {
+        ImageFormat::Png => image::ImageFormat::Png,
+        _ => image::ImageFormat::Jpeg,
+    };
+    image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .is_ok_and(|(width, height)| u64::from(width) * u64::from(height) <= PIXELS_MAX)
 }
 
 /// O tamanho na tela de uma imagem de `width` por `height`: encolhe para caber, nunca cresce.
@@ -317,9 +330,12 @@ impl Chat {
         cx.notify();
     }
 
-    /// Recebe todo pacote de dados da sala; o que não é do chat é ignorado.
-    pub fn on_data(&mut self, payload: &[u8], cx: &mut Context<Self>) {
+    /// Recebe todo pacote de dados da sala; o que não é do chat é ignorado. `from` é quem mandou
+    /// pelo LiveKit: mensagem de chat só vale vinda do servidor (`None`), e o aviso de digitando
+    /// vale pela identidade real de quem mandou, não pela que vem escrita no pacote.
+    pub fn on_data(&mut self, payload: &[u8], from: Option<&str>, cx: &mut Context<Self>) {
         match model::parse(payload) {
+            Some(Packet::Message(_)) if from.is_some() => return,
             Some(Packet::Message(mut message)) => {
                 if message.identity == self.server.identity {
                     if let Some(sent) = self.outgoing.iter().position(|o| o.became(&message)) {
@@ -331,9 +347,11 @@ impl Chat {
                 self.insert(message, true, cx);
             }
             Some(Packet::Typing { on, name, identity }) => {
+                let identity = from.map_or(identity, str::to_owned);
                 if identity == self.server.identity {
                     return;
                 }
+                let name: SharedString = name.chars().take(40).collect::<String>().into();
                 self.typing.retain(|typist| typist.identity != identity);
                 if on {
                     let gone = identity.clone();
@@ -665,6 +683,9 @@ impl Chat {
             let image = match net::on_runtime(net::image(server, id.clone())).await {
                 Ok(bytes) => {
                     cx.background_spawn(async move {
+                        if !fits_in_memory(format, &bytes) {
+                            return None;
+                        }
                         Image::from_bytes(format, bytes)
                             .to_image_data(renderer)
                             .ok()
@@ -1036,5 +1057,40 @@ mod tests {
         assert_eq!(fit(2870., 1435.), (287., 143.5));
         assert_eq!(fit(400., 2800.), (40., 280.));
         assert_eq!(fit(64., 48.), (64., 48.));
+    }
+
+    /// Um PNG cujo cabeçalho diz `width` por `height`; o resto do arquivo nem precisa existir.
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend(width.to_be_bytes());
+        ihdr.extend(height.to_be_bytes());
+        ihdr.extend([8, 6, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(13u32.to_be_bytes());
+        png.extend(&ihdr);
+        png.extend(crc32(&ihdr).to_be_bytes());
+        png
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn huge_images_from_the_room_are_not_decoded() {
+        assert!(fits_in_memory(ImageFormat::Png, &png_header(1920, 1080)));
+        assert!(!fits_in_memory(ImageFormat::Png, &png_header(65535, 65535)));
+        assert!(!fits_in_memory(ImageFormat::Png, b"lixo"));
     }
 }
