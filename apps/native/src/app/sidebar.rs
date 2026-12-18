@@ -286,6 +286,7 @@ impl Peep {
                     .rounded_full()
                     .border_2()
                     .border_color(tint(theme::SPEAKING, ring))
+                    .shadow(super::glow(theme::SPEAKING, 0.6 * ring, px(8.)))
                     .child(avatar(&face.name, px(20.))),
             )
             .child(

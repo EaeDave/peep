@@ -314,6 +314,7 @@ impl Peep {
             .overflow_hidden()
             .rounded(radius)
             .bg(rgb(theme::SURFACE))
+            .shadow(super::glow(theme::SPEAKING, 0.5 * ring, px(18.)))
             .opacity(enter)
             .map(|tile| match camera {
                 Some(camera) => tile.child(camera.rounded(radius)),

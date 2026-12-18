@@ -14,11 +14,12 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::motion::{Presence, transition};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex};
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString,
-    Styled as _, Subscription, Task, Window, actions, div, prelude::FluentBuilder as _, px, rgb,
+    Animation, AnimationExt as _, AppContext as _, BoxShadow, ClipboardItem, Context, Div, Entity,
+    FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    Rgba, SharedString, Styled as _, Subscription, Task, Window, actions, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 
 use crate::api::{self, Person, Server};
@@ -178,14 +179,41 @@ impl From<&Member> for Face {
 
 /// O selo de quem transmite a tela. `text` é a cor do fundo em volta.
 fn live_badge(text: Hsla) -> Div {
-    div()
+    h_flex()
+        .gap(px(3.))
         .px_1()
         .rounded(px(4.))
         .bg(rgb(theme::LIVE))
+        .shadow(glow(theme::LIVE, 0.45, px(8.)))
         .text_color(text)
         .text_size(px(10.))
         .font_bold()
+        .child(
+            // O ponto pisca três vezes quando o selo aparece e fica aceso: pulsar sem parar
+            // redesenharia a janela inteira o tempo todo. Com "reduzir movimento", já aceso.
+            div().size(px(5.)).rounded_full().bg(text).with_animation(
+                "ao-vivo",
+                Animation::new(Duration::from_millis(3600)).with_easing(|delta| {
+                    0.35 + 0.65 * (0.5 + 0.5 * (delta * 3. * std::f32::consts::TAU).cos())
+                }),
+                |dot, delta| dot.opacity(delta),
+            ),
+        )
         .child("AO VIVO")
+}
+
+/// Um brilho de `color` em volta do elemento, como uma luz acesa; `alpha` 0 apaga.
+fn glow(color: u32, alpha: f32, blur: Pixels) -> Vec<BoxShadow> {
+    if alpha <= 0. {
+        return Vec::new();
+    }
+    vec![BoxShadow {
+        color: tint(color, alpha).into(),
+        offset: gpui_kit::point(px(0.), px(0.)),
+        blur_radius: blur,
+        spread_radius: px(0.),
+        inset: false,
+    }]
 }
 
 fn avatar(name: &str, size: Pixels) -> Div {
@@ -1069,7 +1097,18 @@ impl Render for Peep {
             self.present_preview(window);
         }
         if let Some(settings) = &self.settings {
-            return root.child(self.settings_page(settings, cx));
+            let open = Presence::new("configuracoes", true)
+                .transition(motion())
+                .sample(window, cx)
+                .progress;
+            return root.child(
+                div()
+                    .relative()
+                    .size_full()
+                    .top(px(12.) * (1. - open))
+                    .opacity(open)
+                    .child(self.settings_page(settings, cx)),
+            );
         }
         if full {
             return root.child(self.stage(viewport, true, window, cx).size_full());
