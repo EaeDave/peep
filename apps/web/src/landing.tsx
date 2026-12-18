@@ -1,6 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { installCommand, platformOf, type Platform } from "./logic";
+import {
+  deepLink,
+  installCommand,
+  platformOf,
+  roomLink,
+  type Platform,
+} from "./logic";
 
 const repo = "https://github.com/EaeDave/peep";
 const origin = window.location.origin;
@@ -124,4 +130,39 @@ function Landing() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<Landing />);
+function PrivateRoom({ link }: { link: string }) {
+  const href = deepLink(link, process.env.PEEP_API_URL ?? "", origin);
+  useEffect(() => {
+    document.title = "Sala privada · Peep";
+    window.location.href = href;
+  }, [href]);
+  return (
+    <div className="mx-auto flex min-h-dvh max-w-3xl flex-col px-5 sm:px-10">
+      <header className="py-9">
+        <a href="/" className="text-[28px] font-bold tracking-tight">
+          peep
+        </a>
+      </header>
+      <main className="flex-1 py-8">
+        <h1 className="text-[40px] leading-[1.15] font-bold tracking-tight">
+          Sala privada
+        </h1>
+        <a
+          href={href}
+          className="mt-8 inline-block rounded-md bg-action px-5 py-2.5 text-lg font-semibold text-white hover:bg-action-hover active:bg-action-pressed"
+        >
+          Abrir no Peep
+        </a>
+        <Install />
+        <p className="mt-3 text-sm text-muted">
+          Depois de instalar, clique em Abrir no Peep
+        </p>
+      </main>
+    </div>
+  );
+}
+
+const link = roomLink(window.location.pathname);
+createRoot(document.getElementById("root")!).render(
+  link ? <PrivateRoom link={link} /> : <Landing />,
+);
