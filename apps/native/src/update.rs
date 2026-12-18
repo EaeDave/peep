@@ -89,10 +89,17 @@ pub fn start() {
         loop {
             if !matches!(current(), UpdateState::Downloading | UpdateState::Ready) {
                 match latest(&source).await {
+                    // Um clique em Atualizar durante a consulta já baixa: não volta a oferecer.
                     Ok(Some(pending)) => {
-                        let version = pending.version.clone();
-                        *PENDING.lock().unwrap() = Some(pending);
-                        STATE.send_replace(UpdateState::Available(version));
+                        STATE.send_if_modified(|state| {
+                            let idle =
+                                !matches!(state, UpdateState::Downloading | UpdateState::Ready);
+                            if idle {
+                                *state = UpdateState::Available(pending.version.clone());
+                                *PENDING.lock().unwrap() = Some(pending);
+                            }
+                            idle
+                        });
                     }
                     Ok(None) => {}
                     Err(error) => log::warn!("atualização: {error:#}"),
@@ -137,6 +144,12 @@ pub fn install() {
 /// `peep --atualizar`: o mesmo caminho do botão, pelo terminal e sem abrir a janela. A versão
 /// nova abre com os mesmos argumentos, então confere de novo e avisa que já é a mais nova.
 pub fn from_terminal() -> ! {
+    // O exe do Windows é de janela: sem isto o que ele escreve não aparece no terminal.
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
     let Some(source) = source() else {
         eprintln!(
             "peep: este executável não se atualiza sozinho (pasta sem permissão de escrita, sistema sem build ou build de desenvolvimento)"

@@ -67,6 +67,9 @@ jobs:
 
       - run: cargo build --release --locked --bin peep
         working-directory: apps/native
+        env:
+          # Quem vem do app antigo do Windows sem servidor salvo usava este, embutido no build.
+          PEEP_API_URL: ${{ vars.PEEP_API_URL }}
 
       - name: Rename
         shell: bash

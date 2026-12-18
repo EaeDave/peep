@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::room::Quality;
 
+#[cfg_attr(not(windows), allow(dead_code))] // só o Windows importa; os testes rodam em todos
+mod tauri;
+
 /// Um servidor da lista.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -152,8 +155,35 @@ impl Config {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        #[cfg(windows)]
+        if !path.exists() {
+            config.import_tauri();
+        }
         config.remember_current();
         config
+    }
+
+    /// O que o app antigo do Windows guardou no WebView2 (ver `tauri`).
+    #[cfg(windows)]
+    fn import_tauri(&mut self) {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let dir = PathBuf::from(local)
+            .join("app.peep.desktop")
+            .join(r"EBWebView\Default\Local Storage\leveldb");
+        let found = tauri::read(&dir);
+        // Sem servidor salvo, o app antigo usava o do build; o release passa o mesmo.
+        let api_url = found
+            .api_url
+            .or_else(|| option_env!("PEEP_API_URL").map(str::to_owned));
+        if let (Some(api_url), Some(secret)) = (api_url, found.secret) {
+            self.api_url = api_url.trim_end_matches('/').to_owned();
+            self.invite_secret = secret;
+        }
+        if let Some(name) = found.name {
+            self.name = name;
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {

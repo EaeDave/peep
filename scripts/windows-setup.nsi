@@ -50,6 +50,30 @@ Section
     RMDir "$0"
   ${EndIf}
 
+  ; Installs from the old .msi are registered by product code, machine-wide: remove them too
+  ; (msiexec asks for elevation). The app data in %APPDATA% stays.
+  StrCpy $3 0
+  ${Do}
+    EnumRegKey $4 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall" $3
+    ${If} $4 == ""
+      ${Break}
+    ${EndIf}
+    IntOp $3 $3 + 1
+    ReadRegStr $5 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$4" "DisplayName"
+    ReadRegDWORD $6 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$4" "WindowsInstaller"
+    ${If} $5 == "Peep"
+    ${AndIf} $6 == 1
+      ExecShellWait "runas" "msiexec.exe" "/x $4 /passive /norestart"
+    ${EndIf}
+  ${Loop}
+
+  ; "Start with the system" in the old app: keep the choice, pointing at the new app (same value
+  ; name and format as the native app writes).
+  ReadRegStr $7 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Peep"
+  ${If} $7 != ""
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Peep" '"$INSTDIR\peep.exe" --background'
+  ${EndIf}
+
   SetOutPath "$INSTDIR"
   ; A running peep.exe cannot be overwritten, but it can be renamed away.
   Delete "$INSTDIR\peep.old.exe"
