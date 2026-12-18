@@ -286,7 +286,6 @@ impl Peep {
                     .rounded_full()
                     .border_2()
                     .border_color(tint(theme::SPEAKING, ring))
-                    .shadow(super::glow(theme::SPEAKING, 0.6 * ring, px(8.)))
                     .child(avatar(&face.name, px(20.))),
             )
             .child(
@@ -296,7 +295,12 @@ impl Peep {
                     .text_left()
                     .child(face.name.clone()),
             )
-            .when(face.screen, |row| row.child(live_badge(background)))
+            .when(face.screen, |row| {
+                row.child(live_badge(
+                    SharedString::from(format!("ao-vivo-{}", face.identity)),
+                    background,
+                ))
+            })
             .when(!face.mic, |row| {
                 row.child(Icon::new(IconName::MicOff).small().text_color(muted))
             })

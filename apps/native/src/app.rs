@@ -16,9 +16,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, AppContext as _, BoxShadow, ClipboardItem, Context, Div, Entity,
-    FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    Rgba, SharedString, Styled as _, Subscription, Task, Window, actions, div,
+    Animation, AnimationExt as _, AppContext as _, BoxShadow, ClipboardItem, Context, Div,
+    ElementId, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, Rgba, SharedString, Styled as _, Subscription, Task, Window, actions, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 
@@ -178,7 +178,7 @@ impl From<&Member> for Face {
 }
 
 /// O selo de quem transmite a tela. `text` é a cor do fundo em volta.
-fn live_badge(text: Hsla) -> Div {
+fn live_badge(id: impl Into<ElementId>, text: Hsla) -> Div {
     h_flex()
         .gap(px(3.))
         .px_1()
@@ -192,7 +192,7 @@ fn live_badge(text: Hsla) -> Div {
             // O ponto pisca três vezes quando o selo aparece e fica aceso: pulsar sem parar
             // redesenharia a janela inteira o tempo todo. Com "reduzir movimento", já aceso.
             div().size(px(5.)).rounded_full().bg(text).with_animation(
-                "ao-vivo",
+                id,
                 Animation::new(Duration::from_millis(3600)).with_easing(|delta| {
                     0.35 + 0.65 * (0.5 + 0.5 * (delta * 3. * std::f32::consts::TAU).cos())
                 }),

@@ -337,13 +337,10 @@ impl Peep {
             )
             // A minha tela não vira bloco (não assisto a mim mesmo): o selo fica no meu.
             .when(face.me && face.screen, |tile| {
-                tile.child(
-                    div()
-                        .absolute()
-                        .top_2()
-                        .left_2()
-                        .child(live_badge(background)),
-                )
+                tile.child(div().absolute().top_2().left_2().child(live_badge(
+                    SharedString::from(format!("ao-vivo-{}", face.identity)),
+                    background,
+                )))
             })
             // Por cima do vídeo, para o anel de quem fala não ficar escondido.
             .child(
@@ -402,13 +399,10 @@ impl Peep {
             } else {
                 watch.primary().large()
             })
-            .child(
-                div()
-                    .absolute()
-                    .top_2()
-                    .left_2()
-                    .child(live_badge(background)),
-            )
+            .child(div().absolute().top_2().left_2().child(live_badge(
+                SharedString::from(format!("ao-vivo-{}", face.identity)),
+                background,
+            )))
             .when(!small, |tile| {
                 tile.child(
                     h_flex()
@@ -535,7 +529,12 @@ impl Peep {
                         chip.child(avatar(&face.name, px(22.)))
                             .child(name_label(face.name.clone()))
                     })
-                    .when(screen, |chip| chip.child(live_badge(background))),
+                    .when(screen, |chip| {
+                        chip.child(live_badge(
+                            SharedString::from(format!("ao-vivo-palco-{identity}")),
+                            background,
+                        ))
+                    }),
             )
             .child(
                 Button::new("voltar-grade")

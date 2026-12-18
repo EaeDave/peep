@@ -494,7 +494,7 @@ impl Peep {
                     .justify_between()
                     .gap_2()
                     .child(div().truncate().font_semibold().child(title))
-                    .child(super::live_badge(background)),
+                    .child(super::live_badge("ao-vivo-meu", background)),
             )
             .child(
                 v_flex()
