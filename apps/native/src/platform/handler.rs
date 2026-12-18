@@ -15,7 +15,7 @@ pub fn register() {
     let (Ok(desktop), Ok(exe)) = (std::fs::read_to_string(&path), std::env::current_exe()) else {
         return;
     };
-    if !runs(&desktop, &exe) {
+    if !runs(&desktop, &exe, std::env::home_dir().as_deref()) {
         return;
     }
     if let Some(changed) = rewrite(&desktop, &exec_path(&exe.to_string_lossy())) {
@@ -79,7 +79,7 @@ fn exec_path(path: &str) -> String {
 /// Se o Exec do `desktop` abre este executável. Um build de desenvolvimento não toma o lugar do
 /// app instalado.
 #[cfg(target_os = "linux")]
-fn runs(desktop: &str, exe: &std::path::Path) -> bool {
+fn runs(desktop: &str, exe: &std::path::Path, home: Option<&std::path::Path>) -> bool {
     use std::path::PathBuf;
     let Some(program) = entry(desktop)
         .find_map(|line| line.strip_prefix("Exec="))
@@ -87,17 +87,19 @@ fn runs(desktop: &str, exe: &std::path::Path) -> bool {
     else {
         return false;
     };
-    let found = if program.contains('/') {
-        Some(PathBuf::from(&program))
-    } else {
-        std::env::var_os("PATH").and_then(|paths| {
-            std::env::split_paths(&paths)
-                .map(|dir| dir.join(&program))
-                .find(|path| path.is_file())
-        })
-    };
-    let same = |path: PathBuf| path.canonicalize().ok() == exe.canonicalize().ok() && path.exists();
-    found.is_some_and(same)
+    let same =
+        |path: &PathBuf| path.exists() && path.canonicalize().ok() == exe.canonicalize().ok();
+    if program.contains('/') {
+        return same(&PathBuf::from(&program));
+    }
+    let on_path = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(&program))
+            .find(|path| path.is_file())
+    });
+    // O `Exec=peep` do instalador antigo, com `~/.local/bin` fora do PATH do app.
+    let installed = home.map(|home| home.join(".local/bin").join(&program));
+    on_path.iter().chain(&installed).any(same)
 }
 
 /// As linhas da seção `[Desktop Entry]`.
@@ -317,9 +319,18 @@ mod tests {
         let exe = dir.join("peep");
         std::fs::write(&exe, "").unwrap();
         let desktop = format!("[Desktop Entry]\nExec=\"{}\" %u\n", exe.display());
-        assert!(runs(&desktop, &exe));
-        assert!(!runs(&desktop, &dir.join("outro")));
-        assert!(!runs("[Desktop Entry]\nExec=/nao/existe\n", &exe));
+        assert!(runs(&desktop, &exe, None));
+        assert!(!runs(&desktop, &dir.join("outro"), None));
+        assert!(!runs("[Desktop Entry]\nExec=/nao/existe\n", &exe, None));
+        // `Exec=peep` sem caminho vale para o `~/.local/bin/peep`, mesmo fora do PATH.
+        let bin = dir.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let installed = bin.join("peep-handler-teste");
+        std::fs::write(&installed, "").unwrap();
+        let bare = "[Desktop Entry]\nExec=peep-handler-teste\n";
+        assert!(runs(bare, &installed, Some(&dir)));
+        assert!(!runs(bare, &exe, Some(&dir)));
+        assert!(!runs(bare, &installed, None));
         assert_eq!(
             desktop_file(Some("/tmp/dados".into()), None),
             Some("/tmp/dados/applications/peep.desktop".into())

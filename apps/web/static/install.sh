@@ -97,7 +97,14 @@ chmod 755 "$tmp/peep-linux-x86_64"
 # Rename over the old binary: a running Peep keeps its copy and the new one opens next time.
 mv -f "$tmp/peep-linux-x86_64" "$bin_dir/.peep.new"
 mv -f "$bin_dir/.peep.new" "$bin_dir/peep"
-mv -f "$tmp/peep.desktop" "$data/applications/peep.desktop"
+# Exec with the absolute path: ~/.local/bin is often not on the launcher's PATH. %u takes peep:// links.
+exec_path=$bin_dir/peep
+[[ $exec_path =~ ^[A-Za-z0-9/._+-]+$ ]] || exec_path="\"$exec_path\""
+while IFS= read -r line || [[ -n $line ]]; do
+  if [[ $line == Exec=* ]]; then line="Exec=$exec_path %u"; fi
+  printf '%s\n' "$line"
+done < "$tmp/peep.desktop" > "$tmp/peep.desktop.new"
+mv -f "$tmp/peep.desktop.new" "$data/applications/peep.desktop"
 mv -f "$tmp/peep.png" "$data/icons/hicolor/256x256/apps/peep.png"
 # Private-room links (peep://) open the app; it also registers itself on startup.
 if command -v xdg-mime >/dev/null; then

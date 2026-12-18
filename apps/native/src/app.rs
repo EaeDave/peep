@@ -1472,7 +1472,7 @@ impl Peep {
         let Some(private) = &self.private else {
             return;
         };
-        let code = private.code.clone();
+        let (code, site) = (private.code.clone(), private.site.clone());
         let asked = api::new_link(
             private.api_url.clone(),
             private.bearer.clone(),
@@ -1481,16 +1481,19 @@ impl Peep {
         self._linking = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = asked.await;
             this.update_in(cx, |this, window, cx| {
-                match (answer, this.private.as_mut()) {
-                    (Ok(answer), Some(private)) if private.code == code => {
-                        private.link = answer.link;
-                        this.set_bearer(&code, answer.guest, cx);
-                        this.copy_link(window, cx);
-                    }
-                    (Ok(_), _) => {}
-                    (Err(_), _) => window.push_notification("O link não foi trocado", cx),
-                }
                 this._linking = None;
+                let Ok(answer) = answer else {
+                    return window.push_notification("O link não foi trocado", cx);
+                };
+                if let Some(private) = this.private.as_mut().filter(|p| p.code == code) {
+                    private.link = answer.link.clone();
+                    this.set_bearer(&code, answer.guest, cx);
+                }
+                // Copiado mesmo se a pessoa já saiu da sala: o antigo não vale mais, e o novo
+                // só existe aqui.
+                let shared = link::web(&site, &answer.link);
+                cx.write_to_clipboard(ClipboardItem::new_string(shared));
+                window.push_notification("Link copiado", cx);
             })
             .ok();
         }));

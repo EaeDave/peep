@@ -261,9 +261,18 @@ impl Config {
 
     /// Tira o servidor da lista. O atual fica: sem ele o app não teria onde estar.
     pub fn remove_server(&mut self, api_url: &str) {
-        if !self.is_current(api_url) {
-            self.servers.retain(|s| !same(&s.api_url, api_url));
+        if self.is_current(api_url) {
+            return;
         }
+        // O `webUrl` é do primeiro servidor (`site_of`): o próximo da lista não o herda.
+        if self
+            .servers
+            .first()
+            .is_some_and(|s| same(&s.api_url, api_url))
+        {
+            self.other.remove("webUrl");
+        }
+        self.servers.retain(|s| !same(&s.api_url, api_url));
     }
 
     pub fn is_current(&self, api_url: &str) -> bool {
@@ -515,6 +524,15 @@ mod tests {
             Some("http://127.0.0.1:8097/")
         );
         assert_eq!(config.api_of_site("https://outro.site"), None);
+
+        // Sem o servidor do instalador, o site dele não passa para o próximo da lista.
+        config.switch_server("http://127.0.0.1:8097/");
+        config.remove_server("https://api.a.b");
+        assert_eq!(
+            config.site_of("http://127.0.0.1:8097"),
+            "http://127.0.0.1:8097"
+        );
+        assert_eq!(config.api_of_site("https://a.b"), None);
     }
 
     #[test]
