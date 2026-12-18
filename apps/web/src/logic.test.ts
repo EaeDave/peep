@@ -1,12 +1,29 @@
 import { expect, test } from "bun:test";
 import {
+  deepLink,
   groupRooms,
   initials,
   installCommand,
   platformOf,
+  roomLink,
   since,
   type Room,
 } from "./logic";
+
+test("private room link opens the app with its API and site", () => {
+  const link = "Qm9vYmF6cXV4Zm9vYmFyYmF6cXV4";
+  expect(roomLink(`/s/${link}`)).toBe(link);
+  expect(roomLink(`/s/${link}/`)).toBe(link);
+  expect(roomLink("/s/curto")).toBeNull();
+  expect(roomLink(`/s/${link}/x`)).toBeNull();
+  expect(roomLink("/admin")).toBeNull();
+  expect(deepLink(link, "https://api.dev/peep?a=1&b", "https://peep.dev")).toBe(
+    `peep://s/${link}?api=https%3A%2F%2Fapi.dev%2Fpeep%3Fa%3D1%26b&web=https%3A%2F%2Fpeep.dev`,
+  );
+  expect(deepLink(link, "", "https://peep.dev")).toBe(
+    `peep://s/${link}?web=https%3A%2F%2Fpeep.dev`,
+  );
+});
 
 test("install command per system", () => {
   expect(installCommand("linux", "https://peep.dev", "")).toBe(

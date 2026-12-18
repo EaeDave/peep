@@ -2,8 +2,9 @@
 Type=Application
 Name=Peep
 Comment=Salas de voz e tela com os amigos
-Exec=peep
+Exec=peep %u
 Icon=peep
 StartupWMClass=peep
 Terminal=false
 Categories=Network;AudioVideo;Chat;
+MimeType=x-scheme-handler/peep;

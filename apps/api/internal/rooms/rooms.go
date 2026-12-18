@@ -67,7 +67,13 @@ func newCode() string {
 	return string(b[:3]) + "-" + string(b[3:])
 }
 
-type entry struct{ createdAt, lastSeen time.Time }
+type entry struct {
+	createdAt, lastSeen time.Time
+	private             bool
+	// A private room's LiveKit creation time and link generation: guest bearers must match both.
+	lkCreated int64
+	gen       int
+}
 
 // Fixed is a named room that always exists: it never expires and Sweep skips it.
 type Fixed struct {
@@ -236,7 +242,7 @@ func (s *Store) Create(now time.Time) (string, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.newCode()
-	s.m[c] = entry{now, now}
+	s.m[c] = entry{createdAt: now, lastSeen: now}
 	return c, now.Add(MaxAge)
 }
 
@@ -268,13 +274,61 @@ func (s *Store) Delete(code string) {
 	delete(s.m, code)
 }
 
+// SetPrivate registers code (if unknown, like Adopt) as a private room (never
+// announced) and records which LiveKit room and link generation its guests
+// belong to. For the same LiveKit room the generation only goes up: a stale
+// read racing a link change cannot bring revoked bearers back. Returns the
+// generation now recorded.
+func (s *Store) SetPrivate(code string, lkCreated int64, gen int, now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.m[code]
+	if !ok {
+		e = entry{createdAt: time.Unix(lkCreated, 0), lastSeen: now}
+	}
+	if !e.private || e.lkCreated != lkCreated || gen > e.gen {
+		e.gen = gen
+	}
+	e.private, e.lkCreated = true, lkCreated
+	s.m[code] = e
+	return e.gen
+}
+
+// PrivateState returns what SetPrivate recorded; false when code is not a private room.
+func (s *Store) PrivateState(code string) (lkCreated int64, gen int, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.m[code]
+	return e.lkCreated, e.gen, e.private
+}
+
+// IsPrivate reports whether code is a registered private room.
+func (s *Store) IsPrivate(code string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.m[code].private
+}
+
+// Private returns the registered private codes.
+func (s *Store) Private() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for c, e := range s.m {
+		if e.private {
+			out[c] = true
+		}
+	}
+	return out
+}
+
 // Adopt registers a code that is live in LiveKit but unknown here (lost on an
 // API restart). createdAt comes from LiveKit, so MaxAge still applies.
 func (s *Store) Adopt(code string, createdAt, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.m[code]; !ok {
-		s.m[code] = entry{createdAt, now}
+		s.m[code] = entry{createdAt: createdAt, lastSeen: now}
 	}
 }
 

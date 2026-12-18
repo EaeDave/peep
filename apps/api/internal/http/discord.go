@@ -64,6 +64,8 @@ func (s *Server) livekitWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	// A private room's code must never reach Discord: nothing about it is posted.
+	private := parseMeta(event.GetRoom().GetMetadata()).Private || s.store.IsPrivate(code)
 	var text string
 	switch event.Event {
 	case "participant_joined", "participant_left":
@@ -89,6 +91,9 @@ func (s *Server) livekitWebhook(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 		return
+	}
+	if private {
+		text = ""
 	}
 	s.discord.mu.Lock()
 	// ponytail: serialize webhook deliveries; per-room locks if event volume grows.

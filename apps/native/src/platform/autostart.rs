@@ -70,7 +70,7 @@ fn desktop_entry(exe: &str) -> String {
 /// `path` como argumento do Exec. A especificação aplica dois escapes, o do argumento entre aspas
 /// e o dos valores de texto, por isso uma barra invertida vira quatro.
 #[cfg(target_os = "linux")]
-fn exec_arg(path: &str) -> String {
+pub(super) fn exec_arg(path: &str) -> String {
     let mut quoted = String::from("\"");
     for c in path.chars() {
         match c {

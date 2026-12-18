@@ -14,6 +14,16 @@ export function installCommand(
   return `curl -fsSL ${origin}/install.sh | bash -s -- --web-url '${origin}'${api}`;
 }
 
+/** The private-room link in a `/s/{link}` path, or null. */
+export const roomLink = (pathname: string): string | null =>
+  /^\/s\/([A-Za-z0-9_-]{22,64})\/?$/.exec(pathname)?.[1] ?? null;
+
+/** What the app is opened with: the link plus the API (when the build knows it; else the app's config) and site. */
+export function deepLink(link: string, apiUrl: string, origin: string) {
+  const api = apiUrl ? `api=${encodeURIComponent(apiUrl)}&` : "";
+  return `peep://s/${link}?${api}web=${encodeURIComponent(origin)}`;
+}
+
 export type Person = {
   identity: string;
   name: string;

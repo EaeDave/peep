@@ -393,9 +393,10 @@ impl Peep {
         cx.notify();
     }
 
-    /// Torna atual outro servidor salvo. A sala aberta era do anterior e fecha.
+    /// Torna atual outro servidor salvo (ou o atual, saindo do modo convidado). A sala aberta era
+    /// do anterior e fecha.
     pub(super) fn switch_server(&mut self, api_url: &str, cx: &mut Context<Self>) {
-        if !self.config.switch_server(api_url) {
+        if !self.config.switch_server(api_url) && !self.is_guest() {
             return;
         }
         self.leave(None, cx);

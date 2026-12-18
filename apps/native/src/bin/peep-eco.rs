@@ -6,6 +6,9 @@
 //! No meio, o Caio entra pelo SDK direto transmitindo uma tela com som e uma câmera, e a Bia
 //! confere que só baixa o que assiste, na camada que pede.
 //!
+//! Depois, a sala privada: fora da lista, a Bia entra só com o link (sem a chave), ouve a Ana e
+//! fala no chat com a chave de convidado; trocar o link derruba o antigo e quem está dentro fica.
+//!
 //! `peep-eco transmissao CÓDIGO`: só o Caio, transmitindo na sala até Ctrl+C, para conferir a
 //! janela.
 //!
@@ -15,7 +18,7 @@
 //!
 //! O servidor vem de `PEEP_API` e `PEEP_SECRET`; sem eles, o servidor de teste local.
 
-// Só o `RUNTIME` e o `HTTP` interessam aqui.
+// O `RUNTIME`, o `HTTP` e as entradas por link interessam aqui.
 #[allow(dead_code)]
 #[path = "../api.rs"]
 mod api;
@@ -105,6 +108,180 @@ async fn join(code: &str, name: &str) -> Result<Join> {
             secret,
         }),
     })
+}
+
+/// Manda uma mensagem ao chat da sala `code` com a chave `bearer`; devolve o status.
+async fn chat_as(bearer: &str, code: &str, name: &str, identity: &str, text: &str) -> u16 {
+    let (base, _) = server();
+    let sent = api::HTTP
+        .post(format!("{base}/rooms/{code}/messages"))
+        .bearer_auth(bearer)
+        .json(&json!({ "name": name, "identity": identity, "text": text }))
+        .send()
+        .await;
+    sent.map_or(0, |response| response.status().as_u16())
+}
+
+/// O próximo pacote de `topic` que chega pela sala.
+async fn next_packet(
+    inbox: &mut mpsc::UnboundedReceiver<room::Data>,
+    topic: &str,
+) -> Option<room::Data> {
+    let found = async {
+        while let Some(data) = inbox.recv().await {
+            if data.topic.as_deref() == Some(topic) {
+                return Some(data);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(LIMIT, found).await.ok().flatten()
+}
+
+/// A sala privada (PEEP-39): fora da lista, entrada só pelo link, e o Trocar link.
+async fn private(checks: &mut Checks) -> Result<()> {
+    let (base, secret) = server();
+    let created = post("/rooms", json!({ "name": "peep-eco", "private": true })).await?;
+    let code = created["code"]
+        .as_str()
+        .context("sala sem código")?
+        .to_owned();
+    let link = created["link"]
+        .as_str()
+        .context("sala privada sem link")?
+        .to_owned();
+    let listed = api::rooms(base.clone(), secret.clone()).await;
+    checks.check(
+        "a sala privada não aparece na lista",
+        listed
+            .as_ref()
+            .is_ok_and(|server| server.rooms.iter().all(|room| room.code != code)),
+        format!("{code} fora de GET /rooms"),
+    );
+
+    let options = |muted, hz| Options {
+        muted,
+        deafened: false,
+        mic: MicSource::Tone(hz),
+        output: None,
+        denoise: false,
+        camera: None,
+        volumes: HashMap::new(),
+        stream_volumes: HashMap::new(),
+    };
+    let entry = |name: &str| api::invite(base.clone(), link.clone(), name.to_owned());
+    let invited = |result: Result<api::Invited, api::Error>| {
+        result.map_err(|error| anyhow::anyhow!("entrada pelo link recusada: {error:?}"))
+    };
+    let ana_in = invited(entry("Ana").await)?;
+    let ana = Session::start(ana_in.join, options(false, 440.0), tap().0);
+    let mut ana_state = ana.snapshot();
+    let mut ana_inbox = ana.data().context("sem dados da Ana")?;
+    // A Bia não tem a chave do servidor: só o link.
+    let bia_in = invited(entry("Bia").await)?;
+    checks.check(
+        "a Bia entra só com o link, como convidada",
+        bia_in.code == code && !bia_in.guest.is_empty(),
+        format!("sala {}, servidor {:?}", bia_in.code, bia_in.server_name),
+    );
+    let bia_guest = bia_in.guest.clone();
+    let (play, mut ear) = tap();
+    let bia = Session::start(bia_in.join, options(true, 880.0), play);
+    let mut state = bia.snapshot();
+    let mut bia_inbox = bia.data().context("sem dados da Bia")?;
+    let seen = until(&mut state, |s| {
+        s.link == Link::Connected && named(s, "Ana").is_some_and(|ana| ana.mic)
+    })
+    .await;
+    // O que já estava a caminho antes de a Ana aparecer fica de fora.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let heard = listen(&mut ear.heard, 1.0).await;
+    let (hz, level) = (peak(&heard), dbfs(&heard));
+    checks.check(
+        "a convidada vê e ouve a Ana",
+        seen && (hz - 440.0).abs() <= 4.0 && level > -40.0,
+        format!("pico em {hz:.0} Hz, {level:.1} dBFS"),
+    );
+
+    until(&mut ana_state, |s| named(s, "Bia").is_some()).await;
+    let bia_id = state.borrow().members[0].identity.clone();
+    let status = chat_as(&bia_guest, &code, "Bia", &bia_id, "oi pelo link").await;
+    let received = next_packet(&mut ana_inbox, "chat").await;
+    checks.check(
+        "a convidada fala no chat com a chave de convidado",
+        status < 300
+            && received.as_ref().is_some_and(|data| {
+                String::from_utf8_lossy(&data.payload).contains("oi pelo link")
+            }),
+        format!("status {status}"),
+    );
+    let other = api::rooms(base.clone(), bia_guest.clone()).await;
+    let elsewhere = chat_as(&bia_guest, "ABC-DEF", "Bia", &bia_id, "x").await;
+    checks.check(
+        "a chave de convidado não lista salas nem serve em outra",
+        matches!(other, Err(api::Error::Key)) && elsewhere == 401,
+        format!("GET /rooms {:?}, outra sala {elsewhere}", other.err()),
+    );
+
+    let keyed = chat_as(&secret, &code, "Bia", &bia_id, "com a chave").await;
+    checks.check(
+        "na sala privada a chave do servidor não vale, só a de convidado",
+        keyed == 404,
+        format!("status {keyed}"),
+    );
+
+    let rotated = api::new_link(base.clone(), ana_in.guest, code.clone())
+        .await
+        .map_err(|error| anyhow::anyhow!("trocar link: {error:?}"))?;
+    let old = api::invite(base.clone(), link.clone(), "Caio".to_owned()).await;
+    let fresh = api::invite(base.clone(), rotated.link.clone(), "Caio".to_owned()).await;
+    checks.check(
+        "depois do Trocar link o antigo não entra e o novo entra",
+        rotated.link != link && matches!(old, Err(api::Error::Missing)) && fresh.is_ok(),
+        format!("antigo: {:?}", old.err()),
+    );
+    let stale = chat_as(&bia_guest, &code, "Bia", &bia_id, "chave velha").await;
+    checks.check(
+        "a chave de convidado do link antigo para de valer",
+        stale == 401,
+        format!("status {stale}"),
+    );
+    // Quem está dentro sabe do link novo pela sala e pega a chave nova com ele.
+    let told = next_packet(&mut bia_inbox, "peep.link").await;
+    let told_link = told
+        .as_ref()
+        .and_then(|data| serde_json::from_slice::<Value>(&data.payload).ok())
+        .and_then(|value| value["link"].as_str().map(str::to_owned));
+    checks.check(
+        "a sala avisa quem está dentro do link novo",
+        told.as_ref().is_some_and(|data| data.from.is_none())
+            && told_link.as_deref() == Some(rotated.link.as_str()),
+        format!("{told_link:?}"),
+    );
+    let renewed = api::invite(
+        base.clone(),
+        told_link.unwrap_or_default(),
+        "Bia".to_owned(),
+    )
+    .await;
+    let status = match &renewed {
+        Ok(renewed) => chat_as(&renewed.guest, &code, "Bia", &bia_id, "segui na sala").await,
+        Err(_) => 0,
+    };
+    let received = next_packet(&mut ana_inbox, "chat").await;
+    checks.check(
+        "depois do Trocar link a Bia segue na sala e no chat",
+        state.borrow().link == Link::Connected
+            && status < 300
+            && status > 0
+            && received.as_ref().is_some_and(|data| {
+                String::from_utf8_lossy(&data.payload).contains("segui na sala")
+            }),
+        format!("status {status}"),
+    );
+    drop(bia);
+    drop(ana);
+    Ok(())
 }
 
 /// O que o teste tem de uma sessão que toca pelo `tap`.
@@ -1506,7 +1683,10 @@ fn main() {
     let ran = api::RUNTIME.block_on(async {
         match real {
             true => alone(&mut checks).await,
-            false => echo(&mut checks).await,
+            false => {
+                let echoed = echo(&mut checks).await;
+                echoed.and(private(&mut checks).await)
+            }
         }
     });
     if let Err(error) = ran {

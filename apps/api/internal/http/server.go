@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -34,6 +35,8 @@ type Config struct {
 // LiveKit is the subset of lksdk.RoomServiceClient the API uses (fakeable in tests).
 type LiveKit interface {
 	ListRooms(context.Context, *livekit.ListRoomsRequest) (*livekit.ListRoomsResponse, error)
+	CreateRoom(context.Context, *livekit.CreateRoomRequest) (*livekit.Room, error)
+	UpdateRoomMetadata(context.Context, *livekit.UpdateRoomMetadataRequest) (*livekit.Room, error)
 	ListParticipants(context.Context, *livekit.ListParticipantsRequest) (*livekit.ListParticipantsResponse, error)
 	DeleteRoom(context.Context, *livekit.DeleteRoomRequest) (*livekit.DeleteRoomResponse, error)
 	RemoveParticipant(context.Context, *livekit.RoomParticipantIdentity) (*livekit.RemoveParticipantResponse, error)
@@ -62,14 +65,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /webhooks/livekit", s.livekitWebhook)
 	mux.Handle("GET /rooms", s.auth(s.listRooms))
 	mux.Handle("POST /rooms", s.auth(s.createRoom))
-	mux.Handle("POST /rooms/{code}/join", s.auth(s.joinRoom))
-	mux.Handle("GET /rooms/{code}", s.auth(s.getRoom))
-	mux.Handle("POST /rooms/{code}/stats", s.auth(s.roomStats))
-	mux.Handle("GET /rooms/{code}/messages", s.auth(s.chatHistory))
-	mux.Handle("POST /rooms/{code}/messages", s.auth(s.chatPost))
-	mux.Handle("POST /rooms/{code}/files", s.auth(s.chatUpload))
-	mux.Handle("POST /rooms/{code}/preview", s.auth(s.previewPost))
-	mux.Handle("GET /rooms/{code}/preview/{identity}", s.auth(s.previewGet))
+	mux.Handle("POST /rooms/{code}/join", s.roomAuth(s.joinRoom))
+	mux.Handle("GET /rooms/{code}", s.roomAuth(s.getRoom))
+	mux.Handle("POST /rooms/{code}/stats", s.roomAuth(s.roomStats))
+	mux.Handle("GET /rooms/{code}/messages", s.roomAuth(s.chatHistory))
+	mux.Handle("POST /rooms/{code}/messages", s.roomAuth(s.chatPost))
+	mux.Handle("POST /rooms/{code}/files", s.roomAuth(s.chatUpload))
+	mux.Handle("POST /rooms/{code}/preview", s.roomAuth(s.previewPost))
+	mux.Handle("GET /rooms/{code}/preview/{identity}", s.roomAuth(s.previewGet))
+	mux.Handle("POST /rooms/{code}/link", s.roomAuth(s.rotateLink))
+	// No auth: the link is the key to its one room.
+	mux.HandleFunc("POST /invites/{link}/join", s.inviteJoin)
 	// No auth: <img>/<video> can't send headers; the 128-bit id is the capability.
 	mux.HandleFunc("GET /files/{id}", s.chatFile)
 	if s.adminEnabled() {
@@ -87,24 +93,32 @@ func (s *Server) Handler() http.Handler {
 // --- handlers ---
 
 type nameBody struct {
-	Name string `json:"name"`
+	Name    string `json:"name"`
+	Private bool   `json:"private"`
 }
 
 func readName(w http.ResponseWriter, r *http.Request) (string, bool) {
+	b, ok := readBody(w, r)
+	return b.Name, ok
+}
+
+// readBody decodes {"name","private"} and cleans the name.
+func readBody(w http.ResponseWriter, r *http.Request) (nameBody, bool) {
 	var b nameBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&b); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
-		return "", false
+		return b, false
 	}
 	name, err := token.CleanName(b.Name)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
-		return "", false
+		return b, false
 	}
-	return name, true
+	b.Name = name
+	return b, true
 }
 
-// listRooms shows who is where to anyone holding the invite secret.
+// listRooms shows who is where to anyone holding the invite secret, private rooms excepted.
 func (s *Server) listRooms(w http.ResponseWriter, r *http.Request) {
 	out, err := s.collectRooms(r.Context())
 	if err != nil {
@@ -112,26 +126,61 @@ func (s *Server) listRooms(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "livekit unavailable")
 		return
 	}
-	for i := range out {
-		out[i].CreatedAt = time.Time{}
-		for j := range out[i].People {
-			out[i].People[j].JoinedAt = time.Time{}
+	public := out[:0]
+	for _, rm := range out {
+		if rm.Private {
+			continue
 		}
+		rm.CreatedAt = time.Time{}
+		for j := range rm.People {
+			rm.People[j].JoinedAt = time.Time{}
+		}
+		public = append(public, rm)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.cfg.ServerName, "rooms": out})
+	writeJSON(w, http.StatusOK, map[string]any{"name": s.cfg.ServerName, "rooms": public})
 }
 
 func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
-	name, ok := readName(w, r)
+	b, ok := readBody(w, r)
 	if !ok {
 		return
 	}
-	code, exp := s.store.Create(time.Now())
-	slog.Info("room created", "code", code)
-	if err := s.notifyDiscord(r.Context(), "🟢 "+name+" criou a sala "+code+"."); err != nil {
-		slog.Warn("room created: discord", "err", err)
+	var code string
+	var exp time.Time
+	var rm *livekit.Room
+	for range 5 {
+		code, exp = s.store.Create(time.Now())
+		var err error
+		if rm, err = s.claim(r.Context(), code, b.Private); err == nil {
+			break
+		}
+		s.store.Delete(code) // left for code() to adopt from LiveKit with its real state
+		if !errors.Is(err, errTaken) {
+			slog.Warn("create room: livekit", "err", err)
+			writeErr(w, http.StatusServiceUnavailable, "livekit unavailable")
+			return
+		}
+		code = ""
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"code": code, "expiresAt": exp.UTC().Format(time.RFC3339)})
+	if code == "" {
+		writeErr(w, http.StatusServiceUnavailable, "no free room code")
+		return
+	}
+	res := map[string]any{"code": code, "expiresAt": exp.UTC().Format(time.RFC3339)}
+	if b.Private {
+		// Never announced: the code would let any key holder in.
+		s.store.SetPrivate(code, rm.CreationTime, 0, time.Now())
+		res["link"] = s.link(rm, 0)
+		// Even the creator enters through this: the server key does not open a private room.
+		res["guest"] = s.guestBearer(code, rm.CreationTime, 0, time.Now().Add(GuestTTL))
+		slog.Info("private room created", "code", code)
+	} else {
+		slog.Info("room created", "code", code)
+		if err := s.notifyDiscord(r.Context(), "🟢 "+b.Name+" criou a sala "+code+"."); err != nil {
+			slog.Warn("room created: discord", "err", err)
+		}
+	}
+	writeJSON(w, http.StatusCreated, res)
 }
 
 // code resolves the path code. Unknown codes are looked up in LiveKit: after an
@@ -158,7 +207,11 @@ func (s *Server) code(w http.ResponseWriter, r *http.Request) (string, bool) {
 		writeErr(w, http.StatusNotFound, "room not found")
 		return "", false
 	}
-	s.store.Adopt(code, time.Unix(res.Rooms[0].CreationTime, 0), now)
+	if meta := parseMeta(res.Rooms[0].Metadata); meta.Private {
+		s.store.SetPrivate(code, res.Rooms[0].CreationTime, meta.Gen, now)
+	} else {
+		s.store.Adopt(code, time.Unix(res.Rooms[0].CreationTime, 0), now)
+	}
 	slog.Info("room recovered from livekit", "code", code)
 	return code, true
 }
@@ -246,10 +299,11 @@ func (s *Server) sweep(ctx context.Context) {
 		live[rm.Name] = true
 	}
 	s.previews.drop(live, time.Now())
+	private := s.store.Private()
 	for _, code := range s.store.Sweep(time.Now(), live) {
 		slog.Info("sweep", "code", code)
 		s.chat.Delete(code)
-		if !live[code] {
+		if !live[code] && !private[code] {
 			if err := s.notifyDiscord(ctx, "🔴 Sala "+code+" encerrada (código expirado sem sala ativa)."); err != nil {
 				slog.Warn("sweep: discord", "err", err)
 			}

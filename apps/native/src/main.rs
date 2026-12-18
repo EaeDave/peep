@@ -7,6 +7,7 @@ mod app;
 mod chat;
 mod config;
 mod connect;
+mod link;
 mod platform;
 mod room;
 mod theme;
@@ -50,6 +51,8 @@ struct Shell {
     tray: Option<Tray>,
     /// Uma janela está abrindo: outro pedido não abre a segunda.
     opening: bool,
+    /// O link de sala com que o sistema abriu o app, até o `Peep` poder segui-lo.
+    link: Option<link::RoomLink>,
 }
 
 impl Global for Shell {}
@@ -74,6 +77,10 @@ fn main() {
     update::start();
 
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
+    // O sistema entrega o link `peep://` como argumento.
+    let link = std::env::args()
+        .skip(1)
+        .find(|arg| arg.starts_with("peep://"));
     // A versão nova (depois de atualizar) pode subir antes de a velha terminar de sair.
     let mut waits = if std::env::var_os(update::RELAUNCHED).is_some() {
         30
@@ -81,7 +88,7 @@ fn main() {
         0
     };
     let mut incoming = loop {
-        match platform::single::claim() {
+        match platform::single::claim(link.as_deref()) {
             Claim::First(incoming) => {
                 room::clean_leftover_sound();
                 break incoming;
@@ -94,6 +101,7 @@ fn main() {
             Claim::Second => return,
         }
     };
+    std::thread::spawn(platform::handler::register);
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
@@ -119,6 +127,7 @@ fn main() {
                 peep: None,
                 tray: tray::spawn(events),
                 opening: false,
+                link: link.as_deref().and_then(link::parse),
             });
             // Sem bandeja não sobraria como abrir a janela de novo.
             cx.on_window_closed(|cx, _| {
@@ -148,13 +157,22 @@ fn main() {
             })
             .detach();
             cx.spawn(async move |cx| {
-                while let Some(Message::Open { activation_token }) = incoming.next().await {
-                    cx.update(|cx| open(activation_token, cx));
+                while let Some(Message::Open {
+                    activation_token,
+                    link,
+                }) = incoming.next().await
+                {
+                    cx.update(|cx| {
+                        if let Some(link) = link.as_deref().and_then(link::parse) {
+                            cx.global_mut::<Shell>().link = Some(link);
+                        }
+                        open(activation_token, cx)
+                    });
                 }
             })
             .detach();
 
-            if !background {
+            if !background || cx.global::<Shell>().link.is_some() {
                 return open(None, cx);
             }
             // No login o app pode subir antes da barra: espera um pouco a bandeja antes de
@@ -187,13 +205,25 @@ fn toggle_autostart(cx: &mut App) {
     }
 }
 
-/// Mostra a janela: traz para a frente a que está aberta, ou abre outra com o mesmo `Peep`.
+/// Mostra a janela: traz para a frente a que está aberta, ou abre outra com o mesmo `Peep`. O
+/// link de sala que chegou é seguido nela.
 fn open(activation_token: Option<String>, cx: &mut App) {
     if let Some(window) = cx.windows().first() {
+        let shell = cx.global_mut::<Shell>();
+        // Com a janela ainda nascendo, o link fica para ela.
+        let follow = match &shell.peep {
+            Some(peep) => shell.link.take().map(|link| (peep.clone(), link)),
+            None => None,
+        };
         // Aqui o token não tem como chegar ao GPUI: sem ele o compositor pode só marcar a
         // janela como urgente em vez de trazê-la.
         window
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                if let Some((peep, link)) = follow {
+                    peep.update(cx, |peep, cx| peep.follow_link(link, window, cx));
+                }
+            })
             .ok();
         return;
     }
@@ -258,12 +288,22 @@ fn open_window(cx: &mut App) {
         ..Default::default()
     };
     let peep = cx.global::<Shell>().peep.clone();
-    let window = gpui_kit::open_window(options, cx, move |window, cx| match peep {
-        Some(peep) => {
-            peep.update(cx, |peep, cx| peep.attach(window, cx));
-            peep
+    let window = gpui_kit::open_window(options, cx, move |window, cx| {
+        let peep = match peep {
+            Some(peep) => {
+                peep.update(cx, |peep, cx| peep.attach(window, cx));
+                peep
+            }
+            None => cx.new(|cx| app::Peep::new(config::Config::path(), window, cx)),
+        };
+        if let Some(link) = cx.global_mut::<Shell>().link.take() {
+            // Depois de a janela nascer inteira: um aviso antes disso derrubaria o app.
+            let peep = peep.clone();
+            window.defer(cx, move |window, cx| {
+                peep.update(cx, |peep, cx| peep.follow_link(link, window, cx));
+            });
         }
-        None => cx.new(|cx| app::Peep::new(config::Config::path(), window, cx)),
+        peep
     });
     cx.spawn(async move |cx| match window.await {
         Ok((_, peep)) => cx.update(|cx| {

@@ -253,6 +253,14 @@ fn text_block(message: &Message, link: Hsla) -> Div {
 }
 
 impl Chat {
+    /// A chave das requisições trocou: o link da sala privada mudou, e a chave de convidado junto.
+    pub fn set_secret(&mut self, secret: String) {
+        self.server = Arc::new(ChatServer {
+            invite_secret: secret,
+            ..(*self.server).clone()
+        });
+    }
+
     pub fn new(server: ChatServer, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scroller =
             cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));

@@ -2,6 +2,7 @@
 //! avisos.
 
 pub mod autostart;
+pub mod handler;
 pub mod single;
 pub mod sounds;
 pub mod tray;

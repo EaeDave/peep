@@ -19,6 +19,7 @@ import (
 type fakeLK struct {
 	LiveKit
 	live    map[string]int64 // name -> creation unix time
+	meta    map[string]string
 	people  map[string][]*livekit.ParticipantInfo
 	deleted []string
 	down    bool
@@ -41,6 +42,32 @@ func (f *fakeLK) DeleteRoom(_ context.Context, req *livekit.DeleteRoomRequest) (
 	return &livekit.DeleteRoomResponse{}, nil
 }
 
+func (f *fakeLK) CreateRoom(_ context.Context, req *livekit.CreateRoomRequest) (*livekit.Room, error) {
+	if f.down {
+		return nil, errors.New("connection refused")
+	}
+	if f.live == nil {
+		f.live = map[string]int64{}
+	}
+	if f.meta == nil {
+		f.meta = map[string]string{}
+	}
+	f.live[req.Name] = time.Now().Unix()
+	f.meta[req.Name] = req.Metadata
+	return &livekit.Room{Name: req.Name, CreationTime: f.live[req.Name], Metadata: req.Metadata, EmptyTimeout: req.EmptyTimeout, DepartureTimeout: req.DepartureTimeout}, nil
+}
+
+func (f *fakeLK) UpdateRoomMetadata(_ context.Context, req *livekit.UpdateRoomMetadataRequest) (*livekit.Room, error) {
+	if f.down {
+		return nil, errors.New("connection refused")
+	}
+	if _, ok := f.live[req.Room]; !ok {
+		return nil, errors.New("room not found")
+	}
+	f.meta[req.Room] = req.Metadata
+	return &livekit.Room{Name: req.Room, CreationTime: f.live[req.Room], Metadata: req.Metadata}, nil
+}
+
 func (f *fakeLK) ListRooms(_ context.Context, req *livekit.ListRoomsRequest) (*livekit.ListRoomsResponse, error) {
 	f.calls++
 	if f.down {
@@ -49,7 +76,7 @@ func (f *fakeLK) ListRooms(_ context.Context, req *livekit.ListRoomsRequest) (*l
 	out := &livekit.ListRoomsResponse{}
 	for n, t := range f.live {
 		if len(req.Names) == 0 || slices.Contains(req.Names, n) {
-			out.Rooms = append(out.Rooms, &livekit.Room{Name: n, CreationTime: t})
+			out.Rooms = append(out.Rooms, &livekit.Room{Name: n, CreationTime: t, Metadata: f.meta[n]})
 		}
 	}
 	return out, nil

@@ -1,4 +1,6 @@
 //! Conectar a um servidor: endereço, chave e nome. Testa a chave antes de aceitar.
+//!
+//! Quem entra por link sem nome salvo vê só o nome: o link já é a entrada.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -14,6 +16,8 @@ use crate::theme;
 
 pub enum ConnectEvent {
     Connected(Box<Config>),
+    /// O nome, no formulário só de nome.
+    Named(String),
     Cancelled,
 }
 
@@ -25,13 +29,23 @@ pub struct Connect {
     name: Entity<InputState>,
     error: Option<&'static str>,
     testing: Option<Task<()>>,
+    /// Só o nome, para entrar por link: o título diz onde ("Entrar em <servidor>").
+    only_name: Option<String>,
+    /// Há para onde voltar: mostra Cancelar.
+    back: bool,
     _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<ConnectEvent> for Connect {}
 
 impl Connect {
-    pub fn new(saved: &Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        saved: &Config,
+        only_name: Option<String>,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let typed = saved
             .api_url
             .strip_prefix("https://")
@@ -62,7 +76,8 @@ impl Connect {
             cx.subscribe_in(&key, window, on_enter),
             cx.subscribe_in(&name, window, on_enter),
         ];
-        address.update(cx, |address, cx| address.focus(window, cx));
+        let first = if only_name.is_some() { &name } else { &address };
+        first.update(cx, |first, cx| first.focus(window, cx));
         Self {
             saved: saved.clone(),
             address,
@@ -70,12 +85,24 @@ impl Connect {
             name,
             error: None,
             testing: None,
+            only_name,
+            back,
             _subscriptions: subscriptions,
         }
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.testing.is_some() {
+            return;
+        }
+        if self.only_name.is_some() {
+            let name = self.name.read(cx).value().trim().to_string();
+            if name.is_empty() {
+                self.error = Some("Preencha o nome");
+                cx.notify();
+            } else {
+                cx.emit(ConnectEvent::Named(name));
+            }
             return;
         }
         let mut config = self.saved.clone();
@@ -137,13 +164,16 @@ impl Render for Connect {
             .border_1()
             .border_color(theme.border)
             .child(
-                div()
-                    .text_size(px(20.))
-                    .font_bold()
-                    .child("Conectar a um servidor"),
+                div().text_size(px(20.)).font_bold().child(
+                    self.only_name
+                        .clone()
+                        .unwrap_or_else(|| "Conectar a um servidor".into()),
+                ),
             )
-            .child(field("Endereço", &self.address))
-            .child(field("Chave de acesso", &self.key))
+            .when(self.only_name.is_none(), |form| {
+                form.child(field("Endereço", &self.address))
+                    .child(field("Chave de acesso", &self.key))
+            })
             .child(field("Seu nome", &self.name))
             .child(
                 h_flex()
@@ -156,8 +186,7 @@ impl Render for Connect {
                             .text_color(rgb(theme::LIVE))
                             .when_some(self.error, |row, error| row.child(error)),
                     )
-                    // Sem servidor salvo não há para onde voltar.
-                    .when(self.saved.ready(), |row| {
+                    .when(self.back, |row| {
                         row.child(
                             Button::new("cancelar")
                                 .outline()
@@ -172,7 +201,11 @@ impl Render for Connect {
                         Button::new("conectar")
                             .primary()
                             .large()
-                            .label("Conectar")
+                            .label(if self.only_name.is_some() {
+                                "Entrar"
+                            } else {
+                                "Conectar"
+                            })
                             .loading(self.testing.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
