@@ -68,6 +68,9 @@ done
 if command -v minisign >/dev/null; then
   minisign -V -q -P "$pubkey" -m "$tmp/peep-linux-x86_64" -x "$tmp/peep-linux-x86_64.minisig" \
     || fail 'Invalid signature; nothing was installed.'
+else
+  # SHA256SUMS comes from the same release: it proves integrity, not who built it.
+  echo 'peep: minisign not found; signature NOT verified (the app checks it on every update).' >&2
 fi
 
 mkdir -p "$bin_dir" "$data/applications" "$data/icons/hicolor/256x256/apps"
