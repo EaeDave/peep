@@ -18,10 +18,7 @@ pub fn register() {
     if !runs(&desktop, &exe) {
         return;
     }
-    if let Some(changed) = rewrite(
-        &desktop,
-        &super::autostart::exec_arg(&exe.to_string_lossy()),
-    ) {
+    if let Some(changed) = rewrite(&desktop, &exec_path(&exe.to_string_lossy())) {
         // Grava ao lado e troca: o menu de apps nunca lê o arquivo pela metade.
         let partial = path.with_extension("desktop.novo");
         let written =
@@ -63,6 +60,20 @@ fn desktop_file(
         .map(PathBuf::from)
         .or_else(|| Some(home?.join(".local/share")))?;
     Some(dir.join("applications").join("peep.desktop"))
+}
+
+/// O caminho como programa do Exec: sem aspas quando não precisa, porque o `xdg-mime` (e o
+/// `xdg-open` que vem dele) não as entende e acharia o app quebrado.
+#[cfg(target_os = "linux")]
+fn exec_path(path: &str) -> String {
+    let plain = path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-+".contains(&b));
+    if plain {
+        path.to_owned()
+    } else {
+        super::autostart::exec_arg(path)
+    }
 }
 
 /// Se o Exec do `desktop` abre este executável. Um build de desenvolvimento não toma o lugar do
@@ -233,6 +244,15 @@ mod tests {
                  [Desktop Action Nova]\n"
             )
         );
+    }
+
+    #[test]
+    fn exec_quotes_the_path_only_when_it_must() {
+        assert_eq!(
+            exec_path("/home/ana/.local/bin/peep"),
+            "/home/ana/.local/bin/peep"
+        );
+        assert_eq!(exec_path("/opt/meus apps/peep"), "\"/opt/meus apps/peep\"");
     }
 
     #[test]

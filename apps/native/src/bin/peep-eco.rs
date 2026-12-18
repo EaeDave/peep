@@ -223,6 +223,13 @@ async fn private(checks: &mut Checks) -> Result<()> {
         format!("GET /rooms {:?}, outra sala {elsewhere}", other.err()),
     );
 
+    let keyed = chat_as(&secret, &code, "Bia", &bia_id, "com a chave").await;
+    checks.check(
+        "na sala privada a chave do servidor não vale, só a de convidado",
+        keyed == 404,
+        format!("status {keyed}"),
+    );
+
     let rotated = api::new_link(base.clone(), ana_in.guest, code.clone())
         .await
         .map_err(|error| anyhow::anyhow!("trocar link: {error:?}"))?;
