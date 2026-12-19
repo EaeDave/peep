@@ -1,5 +1,6 @@
-# Build do app nativo para Windows. Roda só quando apps/native muda; os .exe saem como artefato
-# do PR (peep.exe é o app, peep-medir.exe a ferramenta de medição do PEEP-17).
+# Checagem do app nativo no Linux (fmt, clippy, testes) e build para Windows. Roda só quando
+# apps/native muda; os .exe saem como artefato do PR (peep.exe é o app, peep-medir.exe a
+# ferramenta de medição do PEEP-17). Tudo aqui, para não pesar na máquina de quem desenvolve.
 name: native-teste
 
 on:
@@ -15,6 +16,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libva-dev \
+            libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libclang-dev
+          # O mesmo clang novo e cuda.h do release.yml.
+          curl -fsSL https://apt.llvm.org/llvm.sh -o llvm.sh
+          sudo bash llvm.sh
+          llvm=$(printf '%s\n' /usr/lib/llvm-* | sort -V | tail -n1)
+          echo "$llvm/bin" >> "$GITHUB_PATH"
+          cuda=cuda_cudart-linux-x86_64-12.9.79-archive
+          curl -fsSL "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/$cuda.tar.xz" -o cuda.tar.xz
+          echo "1f6ad42d4f530b24bfa35894ccf6b7209d2354f59101fd62ec4a6192a184ce99  cuda.tar.xz" | sha256sum -c
+          tar -xJf cuda.tar.xz -C "$RUNNER_TEMP"
+          echo "CUDA_HOME=$RUNNER_TEMP/$cuda" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/native
+
+      - run: cargo fmt --check
+        working-directory: apps/native
+
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: apps/native
+
+      - run: cargo test --locked --bin peep
+        working-directory: apps/native
+
   windows:
     runs-on: windows-latest
     steps:

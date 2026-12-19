@@ -699,13 +699,14 @@ impl Peep {
         let theme = cx.theme();
         let (background, radius) = (theme.background, theme.radius_lg);
         let (identity, feed) = key;
-        // A faixa: as telas e depois as câmeras que não estão no palco.
+        // A faixa: as telas e depois as câmeras que não estão no palco, a minha por último.
         let strip: Vec<AnyElement> = if full {
             Vec::new()
         } else {
-            let (screens, people): (Vec<&Tile>, Vec<&Tile>) = tiles
+            let (screens, mut people): (Vec<&Tile>, Vec<&Tile>) = tiles
                 .iter()
                 .partition(|tile| matches!(tile, Tile::Screen(_)));
+            people.sort_by_key(|tile| matches!(tile, Tile::Person(face) if face.me));
             screens
                 .into_iter()
                 .chain(people)
@@ -718,7 +719,6 @@ impl Peep {
                     }
                     Tile::Person(face)
                         if face.camera
-                            && !face.me
                             && !(*feed == Feed::Camera
                                 && face.identity.as_ref() == identity.as_str()) =>
                     {

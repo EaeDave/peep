@@ -1022,8 +1022,7 @@ impl Peep {
             .members
             .iter()
             .take(25)
-            // A minha câmera aparece só no meu bloco da grade, não na faixa.
-            .filter(|member| strip && member.camera && (!member.me || room.watching.is_none()))
+            .filter(|member| strip && member.camera)
             .map(|member| (member.identity.clone(), Feed::Camera))
             .chain(column)
             .chain(room.watching.clone())
