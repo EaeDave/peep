@@ -261,8 +261,11 @@ impl Peep {
             .min_h_0()
             .bg(rgb(theme::DEEP))
             .when(full, |body| {
-                body.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                    if let Some(drag) = &mut this.column_drag {
+                body.on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                    // Soltou fora da janela: o mouse_up não chega aqui.
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.drop_column(area, cx);
+                    } else if let Some(drag) = &mut this.column_drag {
                         drag.at = event.position - drag.grab;
                         cx.notify();
                     }
@@ -397,18 +400,23 @@ impl Peep {
                 .children(blocks)
                 .when(rest > 0, |column| {
                     column.child(
-                        h_flex().h(MORE).justify_center().child(
-                            // Fundo opaco: o botão é translúcido e some sobre vídeo claro.
-                            div().rounded(cx.theme().radius).bg(rgb(theme::DEEP)).child(
-                                Button::new("mais-cameras")
-                                    .small()
-                                    .label(format!("+{rest}"))
-                                    .tooltip("Ver todas fora da tela cheia")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_fullscreen(window, cx)
-                                    })),
+                        h_flex()
+                            .h(MORE)
+                            .justify_center()
+                            // Apertar o +N não começa a arrastar a coluna.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                // Fundo opaco: o botão é translúcido e some sobre vídeo claro.
+                                div().rounded(cx.theme().radius).bg(rgb(theme::DEEP)).child(
+                                    Button::new("mais-cameras")
+                                        .small()
+                                        .label(format!("+{rest}"))
+                                        .tooltip("Ver todas fora da tela cheia")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_fullscreen(window, cx)
+                                        })),
+                                ),
                             ),
-                        ),
                     )
                 })
                 .on_mouse_down(

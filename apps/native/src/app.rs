@@ -339,12 +339,14 @@ impl Active {
 }
 
 /// As câmeras que podem ir para a coluna da tela cheia, na ordem da sala: as ligadas das outras
-/// pessoas, menos a de quem está no palco.
+/// pessoas, menos a que já está no palco. Assistindo a tela de alguém, a câmera dele entra.
 fn column_cameras<'a>(
     snapshot: &'a Snapshot,
     watching: Option<&'a (String, Feed)>,
 ) -> impl Iterator<Item = &'a str> {
-    let stage = watching.map(|(identity, _)| identity.as_str());
+    let stage = watching
+        .filter(|(_, feed)| *feed == Feed::Camera)
+        .map(|(identity, _)| identity.as_str());
     snapshot
         .members
         .iter()
@@ -1037,6 +1039,8 @@ impl Peep {
     }
 
     fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Sair no meio de um arrasto não deixa a coluna presa ao mouse na volta.
+        self.column_drag = None;
         window.toggle_fullscreen();
         self.poke(cx);
     }
