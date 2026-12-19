@@ -355,8 +355,8 @@ impl Peep {
         cx.notify();
     }
 
-    /// A coluna de câmeras no canto da tela cheia: até 3 blocos e "+N" com as outras, que sai da
-    /// tela cheia. Arrastar leva a outro canto.
+    /// A coluna de câmeras no canto da tela cheia: até 3 blocos dos outros, a minha câmera por
+    /// último e "+N" com as outras, que sai da tela cheia. Arrastar leva a outro canto.
     fn camera_column(
         &self,
         room: &Active,
