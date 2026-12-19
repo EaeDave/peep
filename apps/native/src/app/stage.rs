@@ -19,7 +19,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, rgb, size,
 };
 
-use super::{Active, BAR, Face, Peep, avatar, column, column_cameras, faces, live_badge, tint};
+use super::{
+    Active, BAR, Face, Peep, avatar, column, column_cameras, faces, live_badge, my_column_camera,
+    tint,
+};
 use crate::config::Corner;
 use crate::room::{Feed, Link};
 use crate::theme;
@@ -352,8 +355,8 @@ impl Peep {
         cx.notify();
     }
 
-    /// A coluna de câmeras no canto da tela cheia: até 3 blocos e "+N" com as outras, que sai da
-    /// tela cheia. Arrastar leva a outro canto.
+    /// A coluna de câmeras no canto da tela cheia: até 3 blocos dos outros, a minha câmera por
+    /// último e "+N" com as outras, que sai da tela cheia. Arrastar leva a outro canto.
     fn camera_column(
         &self,
         room: &Active,
@@ -362,7 +365,8 @@ impl Peep {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let snapshot = room.snapshot.as_ref()?;
-        if room.column.is_empty() {
+        let mine = my_column_camera(snapshot, room.watching.as_ref());
+        if room.column.is_empty() && mine.is_none() {
             return None;
         }
         let rest = column_cameras(snapshot, room.watching.as_ref()).count() - room.column.len();
@@ -372,6 +376,7 @@ impl Peep {
             .column
             .iter()
             .filter_map(|identity| snapshot.members.iter().find(|m| &m.identity == identity))
+            .chain(mine)
             .map(|member| self.person_tile(&Face::from(member), tile, window, cx))
             .collect();
         let count = blocks.len() as f32;
