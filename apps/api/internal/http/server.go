@@ -30,6 +30,9 @@ type Config struct {
 	// Admin panel; disabled (routes absent) unless both are set.
 	AdminUser, AdminPassword string
 	DiscordWebhookURL        string
+	// MusicURL is where clients reach the Peep Music (announced in GET /rooms);
+	// MusicSecret lets it post its chat lines. Both empty: no music on this server.
+	MusicURL, MusicSecret string
 }
 
 // LiveKit is the subset of lksdk.RoomServiceClient the API uses (fakeable in tests).
@@ -78,6 +81,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /invites/{link}/join", s.inviteJoin)
 	// No auth: <img>/<video> can't send headers; the 128-bit id is the capability.
 	mux.HandleFunc("GET /files/{id}", s.chatFile)
+	if s.cfg.MusicSecret != "" {
+		mux.HandleFunc("POST /internal/rooms/{code}/notice", s.musicNotice)
+	}
 	if s.adminEnabled() {
 		mux.HandleFunc("POST /admin/login", s.adminLogin)
 		mux.Handle("GET /admin/rooms", s.adminAuth(s.adminRooms))
@@ -137,7 +143,11 @@ func (s *Server) listRooms(w http.ResponseWriter, r *http.Request) {
 		}
 		public = append(public, rm)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.cfg.ServerName, "rooms": public})
+	res := map[string]any{"name": s.cfg.ServerName, "rooms": public}
+	if s.cfg.MusicURL != "" {
+		res["music"] = s.cfg.MusicURL
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
@@ -358,7 +368,8 @@ func (s *Server) rateLimit(h http.Handler) http.Handler {
 		p, now := r.URL.Path, time.Now()
 		var l *limiter
 		switch {
-		case p == "/healthz" || p == "/webhooks/livekit" || strings.HasPrefix(p, "/files/"):
+		// /internal: the Peep Music's lines all come from one address, and need its secret.
+		case p == "/healthz" || p == "/webhooks/livekit" || strings.HasPrefix(p, "/files/") || strings.HasPrefix(p, "/internal/"):
 		case r.Method == http.MethodGet && p == "/rooms":
 			l = s.chatRL // clients poll the list every 5 s; that must not eat the join/create budget
 		case strings.HasSuffix(p, "/messages") || strings.HasSuffix(p, "/files"):

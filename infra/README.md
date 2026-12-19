@@ -3,6 +3,8 @@
 Dois recursos **Docker Compose** no Coolify, com auto-deploy a cada push na `main`:
 `room-api` + `web` (`/infra`) e `livekit` em host network (`/infra/livekit`).
 Separados para que deploys da API/site nunca reiniciem o servidor de mídia.
+Um terceiro, opcional, é o Peep Music (`/infra/music`, também em host network):
+pelo mesmo motivo, deploy da API não para a música.
 Os hostnames abaixo são exemplos; use os seus (são configurados por env).
 
 | Host | Destino |
@@ -11,6 +13,7 @@ Os hostnames abaixo são exemplos; use os seus (são configurados por env).
 | `api.DOMINIO` | room-api (serviço `room-api`, porta 8080) |
 | `lk.DOMINIO` | LiveKit 7880 (Traefik dynamic config) |
 | `turn.DOMINIO` | TURN/TLS via Traefik :443 → 5349 · TURN/UDP 3478 direto |
+| `api.DOMINIO/music` | Peep Music 8090, opcional (Traefik dynamic config) |
 
 ## 1. DNS
 
@@ -40,13 +43,13 @@ Regras inseridas **antes** do `REJECT` e persistidas:
 sudo iptables -I INPUT 1 -p tcp --dport 7881 -m comment --comment peep -j ACCEPT
 sudo iptables -I INPUT 1 -p udp --dport 3478 -m comment --comment peep -j ACCEPT
 sudo iptables -I INPUT 1 -p udp --dport 50000:60000 -m comment --comment peep -j ACCEPT
-# containers (Traefik, room-api) → LiveKit no host: sinalização e TURN/TLS
-sudo iptables -I INPUT 1 -i br-+ -p tcp -m multiport --dports 7880,5349 -m comment --comment peep -j ACCEPT
-sudo iptables -I INPUT 1 -i docker0 -p tcp -m multiport --dports 7880,5349 -m comment --comment peep -j ACCEPT
+# containers (Traefik, room-api) → LiveKit e Peep Music no host: sinalização, TURN/TLS e /music
+sudo iptables -I INPUT 1 -i br-+ -p tcp -m multiport --dports 7880,5349,8090 -m comment --comment peep -j ACCEPT
+sudo iptables -I INPUT 1 -i docker0 -p tcp -m multiport --dports 7880,5349,8090 -m comment --comment peep -j ACCEPT
 sudo netfilter-persistent save
 ```
 
-7880 e 5349 ficam acessíveis só pelas bridges do Docker, nunca pela internet.
+7880, 5349 e 8090 ficam acessíveis só pelas bridges do Docker, nunca pela internet.
 
 ### 2c. Buffers UDP do kernel
 
@@ -80,6 +83,7 @@ Dynamic Configurations). O Traefik recarrega sozinho.
     config). Watch paths: `infra/livekit/**`. Variáveis: `LIVEKIT_API_KEY`,
     `LIVEKIT_API_SECRET`, `TURN_DOMAIN`. Mexer nele derruba chamadas em andamento:
     só faça deploy com as salas vazias (o painel `/admin` mostra).
+  - **Peep Music (opcional):** ver "Peep Music" abaixo.
 - Variáveis: ver `.env.example`. Gere as chaves com
   `docker run --rm livekit/livekit-server generate-keys`.
 - Se a API reiniciar, salas ainda vivas no LiveKit são reconhecidas na próxima
@@ -114,6 +118,42 @@ vazias. O endpoint verifica assinatura e checksum, ignora eventos irrelevantes
 e suprime IDs repetidos por 24 horas em memória. Sem fila durável: reiniciar a API
 pode repetir uma mensagem reenviada; eventos durante indisponibilidade do Discord
 são tentados novamente pelo LiveKit dentro dos limites de sua fila.
+
+### Peep Music
+
+Bot que toca música nas salas (`/play` no chat do app). Opcional: sem ele, o
+`GET /rooms` não traz o campo `music` e o app esconde tudo de música. Quem baixa
+do YouTube é o app de quem pediu (o YouTube bloqueia servidores); o serviço só
+guarda o arquivo e toca. Um bot por sala, identidade `peep-music`: ele ocupa uma
+vaga do `max_participants` da sala.
+
+Recurso no Coolify (não é criado sozinho):
+
+- **GitHub App / Public Repository** → este repo, branch `main`, build pack
+  **Docker Compose**, Base Directory `/infra/music`, Docker Compose Location
+  `/docker-compose.yml`, **sem domínio** (a rota é a do Traefik, seção 3).
+- **Watch paths:** `infra/music/**`, `apps/api/cmd/music/**`,
+  `apps/api/internal/music/**`. Assim ele só reinicia quando o código dele muda.
+  Mudança em código que ele também usa (`apps/api/internal/token`,
+  `apps/api/internal/rooms`, `apps/api/go.mod`, `apps/api/Dockerfile`) não o
+  redeploya sozinha: faça um redeploy manual dele depois.
+- **Variáveis:** `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `INVITE_SECRET` (os
+  mesmos da API), `MUSIC_SECRET` (novo, `openssl rand -base64 24`),
+  `ROOM_API_URL` (`https://api.DOMINIO`) e, opcional, `MUSIC_CACHE_GB` (teto do
+  cache, padrão 10).
+- **Na aplicação API + site:** `MUSIC_URL=https://api.DOMINIO/music` e o mesmo
+  `MUSIC_SECRET`. Sem `MUSIC_URL`, o app não mostra música; sem `MUSIC_SECRET`, as
+  linhas do Peep Music no chat são recusadas.
+- **Traefik:** o router `peep-music` de `traefik-peep.yml` manda
+  `api.DOMINIO/music/...` para `host.docker.internal:8090` (regra mais longa, ganha
+  da API). A porta 8090 precisa da regra de iptables da seção 2b.
+- O volume `music-data` (montado em `/data`) guarda o cache (`/data/music/cache`,
+  sai o que tocou há mais tempo quando passa do teto), a fila e o segundo de cada
+  sala (gravados a cada 1 s) e as escolhas de busca. Num redeploy do Peep Music,
+  as salas que tocavam voltam do mesmo ponto em poucos segundos.
+
+Conferir depois de configurar: `curl https://api.DOMINIO/music/healthz` (ok) e
+`GET /rooms` com a chave trazendo `"music"`.
 
 ## 5. Smoke test
 

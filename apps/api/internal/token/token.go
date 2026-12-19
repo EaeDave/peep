@@ -14,6 +14,13 @@ import (
 
 const TTL = 6 * time.Hour
 
+// The Peep Music bot's LiveKit identity and name. Human identities always end in a
+// random suffix (Issue), so no person can take this one.
+const (
+	MusicIdentity = "peep-music"
+	MusicName     = "Peep Music"
+)
+
 var ErrBadName = errors.New("name must be 1-24 characters without control characters")
 
 // CleanName trims and validates a display name.
@@ -71,6 +78,26 @@ func Issue(apiKey, apiSecret, room, name string) (string, error) {
 			CanPublishSources: []string{"camera", "microphone", "screen_share", "screen_share_audio"},
 			// The app tells the room whose screen it watches in the "assistindo" attribute.
 			CanUpdateOwnMetadata: &yes,
+		}).
+		ToJWT()
+}
+
+// IssueMusic builds the Peep Music's JWT for room: one audio track and data, no video,
+// and it listens to nobody.
+func IssueMusic(apiKey, apiSecret, room string) (string, error) {
+	yes, no := true, false
+	return auth.NewAccessToken(apiKey, apiSecret).
+		SetIdentity(MusicIdentity).
+		SetName(MusicName).
+		SetAttributes(map[string]string{"kind": "music"}).
+		SetValidFor(TTL).
+		SetVideoGrant(&auth.VideoGrant{
+			RoomJoin:          true,
+			Room:              room,
+			CanPublish:        &yes,
+			CanPublishData:    &yes,
+			CanSubscribe:      &no,
+			CanPublishSources: []string{"microphone"},
 		}).
 		ToJWT()
 }
