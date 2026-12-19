@@ -41,6 +41,7 @@ func TestPrivateRoom(t *testing.T) {
 	lk := &slk.fakeLK
 	cfg := Config{APIKey: "k", APISecret: "secretsecretsecretsecretsecret12", InviteSecret: "inv", ServerName: "Casa", DiscordWebhookURL: hook.URL, AdminUser: "admin", AdminPassword: "pw"}
 	s := New(cfg, newStore(t), slk, chats)
+	s.rl = newLimiter(1000, time.Minute) // this test makes more requests than one IP may per minute
 	h := s.Handler()
 
 	w := request(h, "POST", "/rooms", "inv", `{"name":"Rafa","private":true}`)
