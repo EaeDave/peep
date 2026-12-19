@@ -29,6 +29,10 @@ jobs:
       - run: cargo build --release --locked
         working-directory: apps/native
 
+      # Os testes da câmera tocam o Media Foundation, que só existe aqui.
+      - run: cargo test --release --locked --bin peep room::camera
+        working-directory: apps/native
+
       - uses: actions/upload-artifact@v4
         with:
           name: peep-native-windows
