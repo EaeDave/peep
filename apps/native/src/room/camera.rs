@@ -119,7 +119,7 @@ impl Camera {
         preview: Preview,
         failed: impl FnOnce(String) + Send + 'static,
     ) -> Self {
-        let lens = Lens::of(chosen(id).as_deref());
+        let id = id.map(str::to_owned);
         let stop = Arc::new(AtomicBool::new(false));
         let inner = stop.clone();
         std::thread::Builder::new()
@@ -127,6 +127,9 @@ impl Camera {
             .spawn(move || {
                 #[cfg(windows)]
                 let _com = Apartment::enter();
+                // Lista aqui, numa thread com o COM do jeito que o Media Foundation quer: a do
+                // motor da sala pode já ter outro.
+                let lens = Lens::of(chosen(id.as_deref()).as_deref());
                 if let Err(why) = capture(lens, video.as_ref(), &preview, &inner) {
                     failed(why.to_owned());
                 }
@@ -137,15 +140,24 @@ impl Camera {
 }
 
 /// O Media Foundation, que lê a câmera no Windows, só roda numa thread com COM iniciado.
+///
+/// Do mesmo jeito que o nokhwa inicia (thread única): ele desliga o Media Foundation quando a
+/// última câmera fecha e, na próxima, inicia de novo na thread que abre. Numa thread multithread
+/// esse início falha (`RPC_E_CHANGED_MODE`), e a câmera só voltava reabrindo o app.
 #[cfg(windows)]
 struct Apartment(bool);
 
 #[cfg(windows)]
 impl Apartment {
     fn enter() -> Self {
-        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+        };
         // `S_FALSE` (já iniciado nesta thread) também pede o `CoUninitialize`.
-        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+        Self(
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+                .is_ok(),
+        )
     }
 }
 
@@ -296,7 +308,7 @@ fn device(index: CameraIndex, stop: &AtomicBool) -> Result<Next<'static>, &'stat
             }
             Err(error) => {
                 log::warn!("câmera: {error}");
-                return Err("Não deu para abrir a câmera.");
+                return Err(why_not(&error.to_string()));
             }
         }
     };
@@ -350,6 +362,22 @@ fn device(index: CameraIndex, stop: &AtomicBool) -> Result<Next<'static>, &'stat
     }))
 }
 
+/// O motivo, em palavras de quem usa, pelo erro do sistema; o erro inteiro vai para o log.
+fn why_not(error: &str) -> &'static str {
+    let error = error.to_lowercase();
+    let has = |codes: &[&str]| codes.iter().any(|code| error.contains(code));
+    // Media Foundation: em uso (falha ao iniciar, tomada por outro app); Linux: EBUSY.
+    if has(&["0xc00d3704", "0xc00d3ea3", "resource busy"]) {
+        "A câmera está em uso por outro app."
+    } else if has(&["0x80070005", "permission denied"]) {
+        "O sistema não deixou o Peep usar a câmera. Confira a privacidade da câmera."
+    } else if has(&["no device", "no such device", "no such file"]) {
+        "A câmera não está mais conectada."
+    } else {
+        "Não deu para abrir a câmera. Os detalhes ficam no peep.log."
+    }
+}
+
 fn open(index: CameraIndex) -> Result<nokhwa::Camera, nokhwa::NokhwaError> {
     // 720p a 30 fps em MJPEG, ou o mais perto disso: em YUYV quase toda webcam USB cai para 10 fps.
     let wanted = CameraFormat::new_from(1280, 720, FrameFormat::MJPEG, 30);
@@ -362,6 +390,34 @@ fn open(index: CameraIndex) -> Result<nokhwa::Camera, nokhwa::NokhwaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_camera_that_does_not_open_says_why() {
+        let busy = "Could not open device 0: Hardware MFT failed to start streaming (0xC00D3704)";
+        assert_eq!(why_not(busy), "A câmera está em uso por outro app.");
+        assert!(why_not("Acesso negado. (0x80070005)").contains("privacidade"));
+        assert!(why_not("Device or resource busy (os error 16)").contains("em uso"));
+        assert!(why_not("Could not open device 1: No device").contains("conectada"));
+        assert!(why_not("anything else").contains("peep.log"));
+    }
+
+    /// O nokhwa desliga o Media Foundation quando a última câmera fecha. Antes, a thread da
+    /// câmera (multithread) não conseguia ligá-lo de novo e listar devolvia erro até reabrir o app.
+    #[cfg(windows)]
+    #[test]
+    fn media_foundation_starts_again_after_the_last_camera_closes() {
+        let list = || {
+            std::thread::spawn(|| {
+                let _com = Apartment::enter();
+                nokhwa::query(ApiBackend::MediaFoundation).map(|list| list.len())
+            })
+            .join()
+            .unwrap()
+        };
+        list().unwrap();
+        nokhwa_bindings_windows::wmf::de_initialize_mf().unwrap();
+        list().unwrap();
+    }
 
     #[test]
     fn camera_ids_pick_a_device_the_first_one_or_the_test_pattern() {

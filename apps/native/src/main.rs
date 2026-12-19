@@ -13,7 +13,9 @@ mod room;
 mod theme;
 mod update;
 
-use std::time::Duration;
+use std::io::Write as _;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt as _;
 use gpui_kit::{
@@ -29,6 +31,9 @@ actions!(peep, [Quit]);
 
 struct Stderr;
 
+/// O `peep.log` ao lado da configuração: no Windows não há terminal onde ler o log.
+static LOG_FILE: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
+
 impl log::Log for Stderr {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
         metadata.level() <= log::max_level()
@@ -36,11 +41,45 @@ impl log::Log for Stderr {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!("{} {}: {}", record.level(), record.target(), record.args());
+            let line = format!("{} {}: {}", record.level(), record.target(), record.args());
+            eprintln!("{line}");
+            if let Some(file) = LOG_FILE.get() {
+                let mut file = file.lock().unwrap();
+                // Um aviso em laço numa sessão longa não enche o disco.
+                if file.metadata().is_ok_and(|meta| meta.len() > 4 << 20) {
+                    return;
+                }
+                let day = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs() % 86_400);
+                let (hours, minutes, seconds) = (day / 3600, day / 60 % 60, day % 60);
+                writeln!(file, "{hours:02}:{minutes:02}:{seconds:02} UTC {line}").ok();
+            }
         }
     }
 
     fn flush(&self) {}
+}
+
+/// Só o primeiro processo grava. Passou de 1 MB, o anterior vira `peep.old.log`.
+fn open_log_file() {
+    let path = config::Config::path().with_file_name("peep.log");
+    if std::fs::metadata(&path).is_ok_and(|file| file.len() > 1 << 20) {
+        std::fs::rename(&path, path.with_file_name("peep.old.log")).ok();
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // Um erro de rede pode trazer o endereço de um link de sala privada.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&path);
+    if let Ok(mut file) = file {
+        writeln!(file, "--- Peep {} ---", env!("CARGO_PKG_VERSION")).ok();
+        LOG_FILE.set(Mutex::new(file)).ok();
+    }
 }
 
 /// O que vive sem a janela. Com a bandeja, fechar a janela não fecha o app: a sala continua, e
@@ -90,6 +129,7 @@ fn main() {
     let mut incoming = loop {
         match platform::single::claim(link.as_deref()) {
             Claim::First(incoming) => {
+                open_log_file();
                 room::clean_leftover_sound();
                 break incoming;
             }
