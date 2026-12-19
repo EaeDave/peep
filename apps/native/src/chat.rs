@@ -1183,7 +1183,7 @@ impl Render for Chat {
         let popup = self.music.as_ref().and_then(|music| {
             let chat = cx.weak_entity();
             let choose: Rc<dyn Fn(usize, &mut Window, &mut App)> =
-                Rc::new(move |index, window, cx| {
+                Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {
                     chat.update(cx, |chat, cx| chat.choose(index, window, cx))
                         .ok();
                 });

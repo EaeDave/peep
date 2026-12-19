@@ -608,12 +608,12 @@ async fn attempt(server: &Arc<Server>, tools: &Tools, id: &str) -> Result<(), Fa
 }
 
 /// Um clique que chama `act` no Peep Music.
-fn on<E>(
+fn on(
     music: &WeakEntity<Music>,
     act: impl Fn(&mut Music, &mut Context<Music>) + 'static,
-) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let music = music.clone();
-    move |_, _, cx| {
+    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
         music.update(cx, |music, cx| act(music, cx)).ok();
     }
 }
@@ -627,7 +627,7 @@ fn play_button(id: &'static str, paused: bool, music: &WeakEntity<Music>) -> But
             IconName::Pause
         }))
         .tooltip(if paused { "Continuar" } else { "Pausar" })
-        .on_click(on::<ClickEvent>(music, move |music, cx| {
+        .on_click(on(music, move |music, cx| {
             music.control(if paused { "resume" } else { "pause" }, cx)
         }))
 }
@@ -637,9 +637,7 @@ fn skip_button(id: &'static str, music: &WeakEntity<Music>) -> Button {
         .ghost()
         .icon(Icon::new(IconName::SkipForward))
         .tooltip("Pular")
-        .on_click(on::<ClickEvent>(music, |music, cx| {
-            music.control("skip", cx)
-        }))
+        .on_click(on(music, |music, cx| music.control("skip", cx)))
 }
 
 /// O que a lateral mostra no lugar do nome do bot.
@@ -776,9 +774,7 @@ pub fn card(
                             .small()
                             .icon(Icon::new(IconName::Square))
                             .tooltip("Parar")
-                            .on_click(on::<ClickEvent>(&weak, |music, cx| {
-                                music.control("stop", cx)
-                            })),
+                            .on_click(on(&weak, |music, cx| music.control("stop", cx))),
                     )
                     .child(div().flex_1())
                     .child(queue),
@@ -817,9 +813,7 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
             .xsmall()
             .icon(Icon::new(IconName::RotateCw))
             .tooltip("Baixar de novo")
-            .on_click(on::<ClickEvent>(weak, move |music, cx| {
-                music.redownload(id.clone(), cx)
-            }))
+            .on_click(on(weak, move |music, cx| music.redownload(id.clone(), cx)))
     };
     // A da vez é a chave 0; as da fila vêm depois.
     let now = row(
@@ -841,9 +835,7 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
                     .xsmall()
                     .icon(Icon::new(IconName::Trash))
                     .tooltip("Tirar da fila")
-                    .on_click(on::<ClickEvent>(weak, move |music, cx| {
-                        music.remove(index, cx)
-                    })),
+                    .on_click(on(weak, move |music, cx| music.remove(index, cx))),
             )
     });
     v_flex()
@@ -979,9 +971,7 @@ pub fn popup(
                     .ghost()
                     .xsmall()
                     .label("Tentar de novo")
-                    .on_click(on::<ClickEvent>(&weak, move |music, cx| {
-                        music.retry(index, cx)
-                    })),
+                    .on_click(on(&weak, move |music, cx| music.retry(index, cx))),
             )
             .child(
                 Button::new(("esquecer-musica", index))
@@ -989,9 +979,7 @@ pub fn popup(
                     .xsmall()
                     .icon(Icon::new(IconName::X))
                     .tooltip("Fechar")
-                    .on_click(on::<ClickEvent>(&weak, move |music, cx| {
-                        music.dismiss(index, cx)
-                    })),
+                    .on_click(on(&weak, move |music, cx| music.dismiss(index, cx))),
             )
     });
     Some(
