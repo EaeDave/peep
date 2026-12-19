@@ -151,11 +151,11 @@ struct Apartment(bool);
 impl Apartment {
     fn enter() -> Self {
         use windows::Win32::System::Com::{
-            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+            COINIT_MULTITHREADED, CoInitializeEx,
         };
         // `S_FALSE` (já iniciado nesta thread) também pede o `CoUninitialize`.
         Self(
-            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
                 .is_ok(),
         )
     }
