@@ -173,11 +173,12 @@ pub fn next_step(failure: &Failure, elapsed: Duration, updated: bool, redownload
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
+    Waiting,
+    Failed,
+    // serde(other) só vale na última variante: qualquer outro texto conta como pronta.
     #[default]
     #[serde(other)]
     Ready,
-    Waiting,
-    Failed,
 }
 
 /// A música tocando agora.
