@@ -398,13 +398,16 @@ impl Peep {
                 .when(rest > 0, |column| {
                     column.child(
                         h_flex().h(MORE).justify_center().child(
-                            Button::new("mais-cameras")
-                                .small()
-                                .label(format!("+{rest}"))
-                                .tooltip("Ver todas fora da tela cheia")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_fullscreen(window, cx)
-                                })),
+                            // Fundo opaco: o botão é translúcido e some sobre vídeo claro.
+                            div().rounded(cx.theme().radius).bg(rgb(theme::DEEP)).child(
+                                Button::new("mais-cameras")
+                                    .small()
+                                    .label(format!("+{rest}"))
+                                    .tooltip("Ver todas fora da tela cheia")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_fullscreen(window, cx)
+                                    })),
+                            ),
                         ),
                     )
                 })
