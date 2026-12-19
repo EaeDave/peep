@@ -77,6 +77,10 @@ pub struct Config {
     pub sounds: bool,
     /// Os avisos do sistema com a janela fora de foco.
     pub notifications: bool,
+    /// Em tela cheia assistindo, as câmeras das outras pessoas numa coluna num canto.
+    pub fullscreen_cameras: bool,
+    /// O canto dessa coluna.
+    pub cameras_corner: Corner,
     /// Chaves que este app não usa (o app atual grava `webUrl`): voltam para o arquivo como vieram.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -99,6 +103,19 @@ impl Default for ScreenChoice {
     }
 }
 
+/// Um canto da tela.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    /// Valor desconhecido no arquivo vale como este.
+    #[default]
+    #[serde(other)]
+    BottomRight,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -118,6 +135,8 @@ impl Default for Config {
             noise: Noise::default(),
             sounds: true,
             notifications: true,
+            fullscreen_cameras: true,
+            cameras_corner: Corner::default(),
             other: serde_json::Map::new(),
         }
     }
@@ -457,6 +476,9 @@ mod tests {
         assert_eq!(config.silenced, ["Léo"]);
         assert!(config.sounds && config.notifications);
         assert_eq!((config.mic.as_deref(), config.noise), (None, Noise::Light));
+        // Arquivo de antes da coluna de câmeras: ligada, no canto de baixo à direita.
+        assert!(config.fullscreen_cameras);
+        assert_eq!(config.cameras_corner, Corner::BottomRight);
 
         config.save(&path).unwrap();
         let saved: serde_json::Value =

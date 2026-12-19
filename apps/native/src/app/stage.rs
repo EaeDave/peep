@@ -1,8 +1,11 @@
 //! O centro da janela com uma sala aberta: a grade de quem está nela, ou o palco com a tela (ou
-//! câmera) assistida grande e uma faixa embaixo com as outras.
+//! câmera) assistida grande e uma faixa embaixo com as outras. Em tela cheia, a faixa vira uma
+//! coluna de câmeras num canto.
+
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::motion::{Presence, transition};
+use gpui_kit::base::motion::{Presence, Transition, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
@@ -10,12 +13,14 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Pixels, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, rgb, size,
+    Anchor, AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Point, SharedString,
+    Size, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, point,
+    prelude::FluentBuilder as _, px, rgb, size,
 };
 
-use super::{Active, BAR, Face, Peep, avatar, faces, live_badge, tint};
+use super::{Active, BAR, Face, Peep, avatar, column, column_cameras, faces, live_badge, tint};
+use crate::config::Corner;
 use crate::room::{Feed, Link};
 use crate::theme;
 
@@ -27,6 +32,53 @@ const STRIP_TILE: Size<Pixels> = Size {
     height: px(73.),
 };
 const STRIP_PAD: Pixels = px(8.);
+const COLUMN_GAP: Pixels = px(8.);
+/// A altura da linha do "+N" embaixo da coluna.
+const MORE: Pixels = px(28.);
+/// Da coluna às bordas. Em cima e embaixo mais longe, para não cobrir os controles.
+const COLUMN_MARGIN: Point<Pixels> = Point {
+    x: px(16.),
+    y: px(56.),
+};
+
+/// A coluna de câmeras da tela cheia sendo arrastada.
+pub(super) struct ColumnDrag {
+    /// Onde o mouse pegou, a partir do canto de cima à esquerda da coluna.
+    grab: Point<Pixels>,
+    /// O canto de cima à esquerda da coluna agora.
+    at: Point<Pixels>,
+    size: Size<Pixels>,
+}
+
+/// O canto de cima à esquerda de uma coluna de `column` no canto `corner` de `area`.
+fn corner_origin(corner: Corner, area: Size<Pixels>, column: Size<Pixels>) -> Point<Pixels> {
+    let left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
+    let top = matches!(corner, Corner::TopLeft | Corner::TopRight);
+    point(
+        if left {
+            COLUMN_MARGIN.x
+        } else {
+            area.width - column.width - COLUMN_MARGIN.x
+        },
+        if top {
+            COLUMN_MARGIN.y
+        } else {
+            area.height - column.height - COLUMN_MARGIN.y
+        },
+    )
+}
+
+/// O canto mais perto da coluna solta em `at`: o centro dela contra o centro da tela.
+fn nearest(at: Point<Pixels>, column: Size<Pixels>, area: Size<Pixels>) -> Corner {
+    let left = at.x + column.width / 2. < area.width / 2.;
+    let top = at.y + column.height / 2. < area.height / 2.;
+    match (top, left) {
+        (true, true) => Corner::TopLeft,
+        (true, false) => Corner::TopRight,
+        (false, true) => Corner::BottomLeft,
+        (false, false) => Corner::BottomRight,
+    }
+}
 
 /// Colunas e linhas da grade: 3 colunas até 9 blocos, 4 até 16, 5 até 25.
 fn grid(count: usize) -> (usize, usize) {
@@ -209,7 +261,17 @@ impl Peep {
             .min_h_0()
             .bg(rgb(theme::DEEP))
             .when(full, |body| {
-                body.on_mouse_move(cx.listener(|this, _, _, cx| this.poke(cx)))
+                body.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                    if let Some(drag) = &mut this.column_drag {
+                        drag.at = event.position - drag.grab;
+                        cx.notify();
+                    }
+                    this.poke(cx)
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| this.drop_column(area, cx)),
+                )
             })
             .child(body.size_full());
         if full {
@@ -272,6 +334,93 @@ impl Peep {
             .child(self.chat_button(cx))
             .child(self.fullscreen_button("tela-cheia", full, cx));
         v_flex().child(bar).child(body)
+    }
+
+    /// Solta a coluna de câmeras: ela vai para o canto mais perto, que fica salvo.
+    fn drop_column(&mut self, area: Size<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.column_drag.take() else {
+            return;
+        };
+        let corner = nearest(drag.at, drag.size, area);
+        if corner != self.config.cameras_corner {
+            self.config.cameras_corner = corner;
+            self.save_soon(cx);
+        }
+        cx.notify();
+    }
+
+    /// A coluna de câmeras no canto da tela cheia: até 3 blocos e "+N" com as outras, que sai da
+    /// tela cheia. Arrastar leva a outro canto.
+    fn camera_column(
+        &self,
+        room: &Active,
+        area: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let snapshot = room.snapshot.as_ref()?;
+        if room.column.is_empty() {
+            return None;
+        }
+        let rest = column_cameras(snapshot, room.watching.as_ref()).count() - room.column.len();
+        let width = px(column::width(area.width.as_f32()));
+        let tile = size(width, width * (9. / 16.));
+        let blocks: Vec<AnyElement> = room
+            .column
+            .iter()
+            .filter_map(|identity| snapshot.members.iter().find(|m| &m.identity == identity))
+            .map(|member| self.person_tile(&Face::from(member), tile, window, cx))
+            .collect();
+        let count = blocks.len() as f32;
+        let height = tile.height * count
+            + COLUMN_GAP * (count - 1.)
+            + if rest > 0 { COLUMN_GAP + MORE } else { px(0.) };
+        let column = size(width, height);
+        // Arrastando, segue o mouse na hora; solta, desliza até o canto.
+        let (target, policy) = match &self.column_drag {
+            Some(drag) => (drag.at, Transition::new(Duration::ZERO)),
+            None => (
+                corner_origin(self.config.cameras_corner, area, column),
+                theme::motion(),
+            ),
+        };
+        let at = transition("coluna-cameras", target, policy, window, cx);
+        Some(
+            v_flex()
+                .id("coluna-cameras")
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(width)
+                .gap(COLUMN_GAP)
+                .cursor_move()
+                .children(blocks)
+                .when(rest > 0, |column| {
+                    column.child(
+                        h_flex().h(MORE).justify_center().child(
+                            Button::new("mais-cameras")
+                                .small()
+                                .label(format!("+{rest}"))
+                                .tooltip("Ver todas fora da tela cheia")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_fullscreen(window, cx)
+                                })),
+                        ),
+                    )
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.column_drag = Some(ColumnDrag {
+                            grab: event.position - at,
+                            at,
+                            size: column,
+                        });
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn fullscreen_button(&self, id: &'static str, full: bool, cx: &mut Context<Self>) -> Button {
@@ -667,6 +816,24 @@ impl Peep {
                     .child(div().w(px(220.)).child(slider))
             });
         let fullscreen = self.fullscreen_button("tela-cheia-palco", full, cx);
+        let on = self.config.fullscreen_cameras;
+        let cameras = full.then(|| {
+            Button::new("cameras")
+                .ghost()
+                .selected(on)
+                .icon(Icon::new(IconName::Video))
+                .tooltip(if on {
+                    "Esconder as câmeras (C)"
+                } else {
+                    "Mostrar as câmeras (C)"
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_cameras(window, cx)))
+        });
+        let column = if full && on {
+            self.camera_column(room, area, window, cx)
+        } else {
+            None
+        };
         let stage = div()
             .relative()
             .flex_1()
@@ -699,8 +866,10 @@ impl Peep {
                     .gap_1()
                     .opacity(controls)
                     .children(volume)
+                    .children(cameras)
                     .child(fullscreen),
-            );
+            )
+            .children(column);
         v_flex().child(stage).when(!strip.is_empty(), |stage| {
             stage.child(
                 h_flex()
@@ -770,6 +939,31 @@ mod tests {
         }
         // Uma pessoa sozinha não vira um bloco do tamanho da janela.
         assert_eq!(tile(area, 1).width, px(640.));
+    }
+
+    #[test]
+    fn dropped_column_snaps_to_the_nearest_corner_and_back_to_its_place() {
+        let area = size(px(1920.), px(1080.));
+        let column = size(px(230.), px(400.));
+        let corners = [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ];
+        for corner in corners {
+            assert_eq!(
+                nearest(corner_origin(corner, area, column), column, area),
+                corner
+            );
+        }
+        // Solta com o centro um pouco à esquerda e acima do meio da tela.
+        let at = point(px(960. - 116.), px(540. - 201.));
+        assert_eq!(nearest(at, column, area), Corner::TopLeft);
+        assert_eq!(
+            corner_origin(Corner::BottomRight, area, column),
+            point(px(1920. - 230. - 16.), px(1080. - 400. - 56.))
+        );
     }
 
     #[test]

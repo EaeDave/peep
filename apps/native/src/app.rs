@@ -1,5 +1,6 @@
 //! A janela: lateral com as salas, e no centro o Início ou a sala aberta.
 
+mod column;
 mod home;
 mod settings;
 mod share;
@@ -99,6 +100,7 @@ actions!(
         Back,
         ToggleScreen,
         ToggleCamera,
+        ToggleCameras,
         CloseSettings
     ]
 );
@@ -302,6 +304,10 @@ struct Active {
     watching: Option<(String, Feed)>,
     /// Os vídeos na tela agora: a câmera de quem está com ela ligada e o vídeo do palco.
     videos: HashMap<(String, Feed), Video>,
+    /// Quem está na coluna de câmeras da tela cheia, de cima para baixo.
+    column: Vec<String>,
+    /// Quando cada pessoa falou pela última vez: quem fala entra na coluna.
+    spoke: HashMap<String, Instant>,
     /// Nasce quando a sala conecta: o chat precisa saber quem sou eu nela.
     chat: Option<Entity<Chat>>,
     _chat: Vec<Subscription>,
@@ -310,6 +316,42 @@ struct Active {
     /// O nome da janela ou tela que estou transmitindo; o seletor do Wayland não diz.
     share_title: Option<SharedString>,
     _run: Task<()>,
+}
+
+impl Active {
+    /// Refaz a coluna de câmeras da tela cheia com a sala e o palco de agora.
+    fn refresh_column(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let now = Instant::now();
+        for member in snapshot.members.iter().filter(|member| member.speaking) {
+            match self.spoke.get_mut(&member.identity) {
+                Some(at) => *at = now,
+                None => {
+                    self.spoke.insert(member.identity.clone(), now);
+                }
+            }
+        }
+        let cameras: Vec<&str> = column_cameras(snapshot, self.watching.as_ref()).collect();
+        self.column = column::slots(&self.column, &cameras, &self.spoke);
+    }
+}
+
+/// As câmeras que podem ir para a coluna da tela cheia, na ordem da sala: as ligadas das outras
+/// pessoas, menos a de quem está no palco.
+fn column_cameras<'a>(
+    snapshot: &'a Snapshot,
+    watching: Option<&'a (String, Feed)>,
+) -> impl Iterator<Item = &'a str> {
+    let stage = watching.map(|(identity, _)| identity.as_str());
+    snapshot
+        .members
+        .iter()
+        .filter(move |member| {
+            member.camera && !member.me && stage != Some(member.identity.as_str())
+        })
+        .map(|member| member.identity.as_str())
 }
 
 /// A sala privada em que entrei, pelo link ou criando. As requisições dela vão todas com a chave
@@ -358,6 +400,8 @@ pub struct Peep {
     focus: FocusHandle,
     /// O último movimento do mouse em tela cheia.
     moved: Instant,
+    /// A coluna de câmeras da tela cheia sendo arrastada.
+    column_drag: Option<stage::ColumnDrag>,
     /// Esconde os controles da tela cheia quando o mouse para.
     _hide: Option<Task<()>>,
     _poll: Option<Task<()>>,
@@ -407,6 +451,7 @@ impl Peep {
             code_error: None,
             focus: cx.focus_handle(),
             moved: Instant::now(),
+            column_drag: None,
             _hide: None,
             _poll: None,
             _creating: None,
@@ -899,6 +944,8 @@ impl Peep {
             _data: None,
             watching: None,
             videos: HashMap::new(),
+            column: Vec::new(),
+            spoke: HashMap::new(),
             share_title: None,
             _run: run,
         });
@@ -909,6 +956,7 @@ impl Peep {
     fn watch(&mut self, key: Option<(String, Feed)>, cx: &mut Context<Self>) {
         if let Some(room) = &mut self.room {
             room.watching = key;
+            room.refresh_column();
             cx.notify();
         }
     }
@@ -926,6 +974,7 @@ impl Peep {
             .is_some_and(|settings| settings.section == Section::Voice);
         // Com as Configurações (ou a tela de conectar) no lugar da sala, a minha tela não aparece.
         let hidden = self.settings.is_some() || self.connect.is_some();
+        let cameras = self.config.fullscreen_cameras;
         let Some(room) = &mut self.room else {
             return;
         };
@@ -933,8 +982,13 @@ impl Peep {
             return;
         };
         // A grade mostra as 25 primeiras pessoas; a faixa do palco, as mesmas câmeras. Em tela
-        // cheia assistindo, a faixa some e só o palco conta.
+        // cheia assistindo, a faixa some: contam o palco e, ligada, a coluna de câmeras.
         let strip = !(window.is_fullscreen() && room.watching.is_some());
+        let column = room
+            .column
+            .iter()
+            .filter(|_| !strip && cameras)
+            .map(|identity| (identity.clone(), Feed::Camera));
         let wanted: HashSet<(String, Feed)> = snapshot
             .members
             .iter()
@@ -942,6 +996,7 @@ impl Peep {
             // A minha câmera aparece só no meu bloco da grade, não na faixa.
             .filter(|member| strip && member.camera && (!member.me || room.watching.is_none()))
             .map(|member| (member.identity.clone(), Feed::Camera))
+            .chain(column)
             .chain(room.watching.clone())
             .chain(
                 snapshot
@@ -1040,6 +1095,21 @@ impl Peep {
             })
             .ok();
         }));
+    }
+
+    /// C: liga ou desliga a coluna de câmeras, só em tela cheia assistindo.
+    fn toggle_cameras(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_fullscreen()
+            || self
+                .room
+                .as_ref()
+                .is_none_or(|room| room.watching.is_none())
+        {
+            return;
+        }
+        self.config.fullscreen_cameras = !self.config.fullscreen_cameras;
+        self.save_soon(cx);
+        cx.notify();
     }
 
     fn controls_shown(&self) -> bool {
@@ -1261,6 +1331,7 @@ impl Peep {
             }
         }
         room.snapshot = Some(snapshot);
+        room.refresh_column();
         cx.notify();
     }
 
@@ -1612,6 +1683,9 @@ impl Render for Peep {
                 cx.listener(|this, _: &ToggleScreen, window, cx| this.toggle_screen(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleCamera, window, _| this.toggle_camera(window)))
+            .on_action(
+                cx.listener(|this, _: &ToggleCameras, window, cx| this.toggle_cameras(window, cx)),
+            )
             .size_full()
             .flex()
             .bg(background)
