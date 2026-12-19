@@ -180,14 +180,8 @@ async fn private(checks: &mut Checks) -> Result<()> {
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };
-    let entry = |name: &str| {
-        api::invite(
-            base.clone(),
-            secret.clone(),
-            link.clone(),
-            name.to_owned(),
-        )
-    };
+    let entry =
+        |name: &str| api::invite(base.clone(), secret.clone(), link.clone(), name.to_owned());
     let invited = |result: Result<api::Invited, api::Error>| {
         result.map_err(|error| anyhow::anyhow!("entrada pelo link recusada: {error:?}"))
     };

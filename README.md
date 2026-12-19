@@ -28,8 +28,7 @@ irm https://peep.eaedave.xyz/install.ps1 | iex                                  
 
 O instalador confere o SHA-256 do binário e, se o `minisign` estiver
 instalado, também a assinatura. A chave de acesso ao servidor é pedida no app e
-vem de quem hospeda o Peep. Quem só recebeu o link de uma sala privada entra
-sem ela.
+vem de quem hospeda o Peep. O link de uma sala só abre para quem tem a chave.
 
 ## Como é feito
 

@@ -33,7 +33,7 @@ pub struct Connect {
     /// Só o nome, para entrar por link: o título diz onde ("Entrar em <servidor>").
     only_name: Option<String>,
     /// Aviso embaixo do título: por que conectar agora.
-    notice: Option<&'static str>,
+    notice: Option<String>,
     /// Há para onde voltar: mostra Cancelar.
     back: bool,
     _subscriptions: [Subscription; 3],
@@ -45,7 +45,7 @@ impl Connect {
     pub fn new(
         saved: &Config,
         only_name: Option<String>,
-        notice: Option<&'static str>,
+        notice: Option<String>,
         back: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -175,7 +175,7 @@ impl Render for Connect {
                         .unwrap_or_else(|| "Conectar a um servidor".into()),
                 ),
             )
-            .when_some(self.notice, |form, notice| {
+            .when_some(self.notice.clone(), |form, notice| {
                 form.child(
                     div()
                         .text_size(px(13.))

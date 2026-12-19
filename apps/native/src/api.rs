@@ -84,7 +84,7 @@ async fn send<T: DeserializeOwned + Send + 'static>(
             log::warn!("room-api: {error}");
             Error::Offline
         };
-        // O link é a chave da entrada por convite: ela vai sem cabeçalho.
+        // Sem chave salva, vai sem cabeçalho: a room-api responde 401.
         let request = if secret.is_empty() {
             request
         } else {
@@ -150,7 +150,9 @@ pub async fn room_link(base: String, secret: String, code: String) -> Result<Str
         link: String,
     }
     let request = HTTP.get(format!("{base}/rooms/{code}/link"));
-    send::<Link>(request, secret, true).await.map(|got| got.link)
+    send::<Link>(request, secret, true)
+        .await
+        .map(|got| got.link)
 }
 
 /// A entrada pelo link de uma sala.
@@ -373,13 +375,9 @@ mod tests {
         let (base, _) = serve(ok(
             r#"{"token":"jwt","url":"ws://lk","room":"KJ7-29F","serverName":"Galera","private":false}"#,
         ));
-        let open = futures::executor::block_on(invite(
-            base,
-            "chave".into(),
-            "L2nk".into(),
-            "Davi".into(),
-        ))
-        .unwrap();
+        let open =
+            futures::executor::block_on(invite(base, "chave".into(), "L2nk".into(), "Davi".into()))
+                .unwrap();
         assert_eq!(open.pass, None);
         assert_eq!(open.join.still.unwrap().secret, "chave");
 

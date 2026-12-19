@@ -321,11 +321,9 @@ impl Peep {
                 Button::new("convite")
                     .ghost()
                     .icon(Icon::new(IconName::UserPlus))
-                    .tooltip(if private {
-                        "Copiar link"
-                    } else {
-                        "Copiar código da sala"
-                    })
+                    .tooltip("Copiar link")
+                    // A sala aberta só tem link depois que alguém entrou de fato.
+                    .disabled(!self.in_room())
                     .on_click(cx.listener(|this, _, window, cx| this.copy_invite(window, cx))),
             )
             .when(private, |bar| {

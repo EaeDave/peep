@@ -594,6 +594,13 @@ impl Peep {
                         }
                     }
                     this.server = Some(answer);
+                    // A sala aberta antes da lista chegar (link de outro servidor) ganha o nome.
+                    if let Some(code) = this.room.as_ref().map(|room| room.code.clone()) {
+                        let label = this.label_of(&code);
+                        if let Some(room) = &mut this.room {
+                            room.label = label;
+                        }
+                    }
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -615,14 +622,13 @@ impl Peep {
         &mut self,
         shown: Config,
         only_name: Option<String>,
-        notice: Option<&'static str>,
+        notice: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Sem servidor salvo não há para onde voltar.
         let back = only_name.is_some() || self.config.ready();
-        let connect =
-            cx.new(|cx| Connect::new(&shown, only_name, notice, back, window, cx));
+        let connect = cx.new(|cx| Connect::new(&shown, only_name, notice, back, window, cx));
         self._connect_events = Some(cx.subscribe_in(
             &connect,
             window,
@@ -636,8 +642,12 @@ impl Peep {
                         this.config.remember_current();
                         this.save_soon(cx);
                         this.poll(cx);
-                        // O link que pediu a chave: agora o servidor dele está salvo.
-                        if let Some(link) = this.pending.take() {
+                        // O link que pediu a chave, se a pessoa conectou ao servidor dele.
+                        if let Some(link) = this.pending.take()
+                            && this
+                                .resolve(&link)
+                                .is_ok_and(|(api, _)| this.config.is_current(&api))
+                        {
                             this.follow_link(link, window, cx);
                         }
                     }
@@ -672,12 +682,16 @@ impl Peep {
             Err(why) => return window.push_notification(why, cx),
         };
         if !saved {
+            // O endereço vem do link: o aviso diz qual é, para ninguém dar a chave a outro.
+            let notice = format!(
+                "Conecte com a chave de {} para abrir este link",
+                config::host(&api)
+            );
             let mut shown = self.config.clone();
             shown.api_url = api;
             shown.invite_secret = String::new();
             self.pending = Some(link);
-            let notice = Some("Conecte com a chave do servidor para abrir este link");
-            return self.open_form(shown, None, notice, window, cx);
+            return self.open_form(shown, None, Some(notice), window, cx);
         }
         if self.config.name.is_empty() {
             self.pending = Some(link);
@@ -708,7 +722,13 @@ impl Peep {
     }
 
     /// Entra pelo link na room-api `api`, que é de um servidor salvo: vai com a chave dele.
-    fn join_link(&mut self, link: RoomLink, api: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn join_link(
+        &mut self,
+        link: RoomLink,
+        api: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // O site do servidor salvo: um link com outro `web` faria cada link copiado ir para um
         // site de terceiros.
         let site = self.config.site_of(&api);
