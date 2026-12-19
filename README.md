@@ -8,8 +8,10 @@ próprio servidor.
 - **Tela:** 720p, 1080p ou 1440p a 30 ou 60 fps, com o som do computador se você
   quiser. Quem está fora da sala vê uma miniatura na lateral.
 - **Câmera e chat:** câmera na grade, chat com imagens e arquivos.
-- **Salas:** fixas, criadas no painel, ou temporárias por código (`KJ7-29F`),
-  que somem quando a última pessoa sai.
+- **Salas:** fixas, criadas no painel, ou temporárias (`KJ7-29F`), que somem
+  quando a última pessoa sai. Uma sala temporária pode ser aberta, visível para
+  todo o servidor, ou privada: só entra quem recebe o link, mesmo sem a chave do
+  servidor, e o link pode ser trocado a qualquer momento.
 - **No dia a dia:** fica na bandeja, abre uma vez só, toca sons e avisa quando
   alguém entra ou começa a transmitir. Atualiza sozinho com um clique.
 
@@ -24,8 +26,9 @@ irm https://peep.eaedave.xyz/install.ps1 | iex                                  
 ```
 
 O instalador confere o SHA-256 do binário e, se o `minisign` estiver
-instalado, também a assinatura. A chave de acesso ao servidor é pedida no app;
-ela vem de quem hospeda o Peep e não é o código de uma sala.
+instalado, também a assinatura. A chave de acesso ao servidor é pedida no app e
+vem de quem hospeda o Peep. Quem só recebeu o link de uma sala privada entra
+sem ela.
 
 ## Como é feito
 
@@ -59,9 +62,10 @@ Actions compila para Linux e Windows, assina com minisign e publica a release
 com o `latest.json`, que os apps instalados leem para se atualizar.
 
 > [!IMPORTANT]
-> A chave privada de assinatura (secret `TAURI_SIGNING_PRIVATE_KEY`) fica
-> guardada fora do repositório. Sem ela, nenhum app instalado consegue se
-> atualizar.
+> A chave privada minisign e a senha dela ficam nos secrets do repositório
+> (`TAURI_SIGNING_PRIVATE_KEY` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, nomes
+> herdados do primeiro app). Guarde uma cópia fora do GitHub: sem ela, nenhum
+> app instalado consegue se atualizar.
 
 ## Desenvolver
 
