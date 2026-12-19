@@ -67,9 +67,6 @@ jobs:
 
       - run: cargo build --release --locked --bin peep
         working-directory: apps/native
-        env:
-          # Quem vem do app antigo do Windows sem servidor salvo usava este, embutido no build.
-          PEEP_API_URL: ${{ vars.PEEP_API_URL }}
 
       - name: Rename
         shell: bash
@@ -93,8 +90,8 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Install NSIS and minisign
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis minisign
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
 
       - name: Validate PowerShell installer syntax
         shell: pwsh
@@ -107,53 +104,38 @@ jobs:
           ) | Out-Null
           if ($errors.Count) { throw ($errors | Out-String) }
 
-      # Windows installs of the old Tauri app only update through latest.json + an NSIS setup.
-      - name: Build the setup for the old Windows app
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          makensis -V2 -DVERSION="$version" -DEXE="$PWD/dist/peep-windows-x86_64.exe" \
-            -DOUT="$PWD/dist/Peep_${version}_x64-setup.exe" scripts/windows-setup.nsi
-
-      # Same minisign key as the old updater (secret TAURI_SIGNING_PRIVATE_KEY, the base64 of a
-      # minisign secret key), signed by Tauri's own CLI so the key format and password match.
+      # The secret holds the base64 of a password-protected minisign secret key. The app checks the
+      # version in the trusted comment, so an old release cannot pass as a new one.
       - name: Sign
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           version=${GITHUB_REF_NAME#v}
           key=$(sed -n 's/^const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' apps/native/src/update.rs)
           [[ -n $key ]] || { echo "::error::PUBLIC_KEY not found in apps/native/src/update.rs"; exit 1; }
+          secret="$RUNNER_TEMP/minisign.key"
+          (umask 077; printf '%s' "$SIGNING_KEY" | base64 -d > "$secret")
           cd dist
-          for file in peep-linux-x86_64 peep-windows-x86_64.exe "Peep_${version}_x64-setup.exe"; do
-            npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$version" "$file"
-            base64 -d "$file.sig" > "$file.minisig"
+          for file in peep-linux-x86_64 peep-windows-x86_64.exe; do
+            printf '%s\n' "$SIGNING_PASSWORD" | minisign -S -s "$secret" -m "$file" -x "$file.minisig" \
+              -t "$(printf 'timestamp:%s\tfile:%s\tversion:%s' "$(date +%s)" "$file" "$version")"
             # A release the installed apps would reject must not go out.
             minisign -V -q -P "$key" -m "$file" -x "$file.minisig"
           done
+          rm -f "$secret"
 
       - name: Release files
         run: |
-          version=${GITHUB_REF_NAME#v}
-          setup="Peep_${version}_x64-setup.exe"
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$setup"
           cp apps/native/assets/peep.desktop apps/native/assets/peep.png \
             apps/web/static/install.sh apps/web/static/install.ps1 dist/
           cd dist
-          # Read by the old Tauri updater (endpoint .../releases/latest/download/latest.json).
-          jq -n --arg version "$version" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg url "$url" --rawfile signature "$setup.sig" \
-            '{version: $version, notes: "Peep agora é um app nativo.", pub_date: $date,
-              platforms: {"windows-x86_64": {url: $url, signature: ($signature | rtrimstr("\n"))},
-                          "windows-x86_64-nsis": {url: $url, signature: ($signature | rtrimstr("\n"))}}}' \
-            > latest.json
-          sha256sum peep-linux-x86_64 peep-windows-x86_64.exe "$setup" peep.desktop peep.png > SHA256SUMS
+          sha256sum peep-linux-x86_64 peep-windows-x86_64.exe peep.desktop peep.png > SHA256SUMS
 
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version=${GITHUB_REF_NAME#v}
           base="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
           cd dist
           gh release create "$GITHUB_REF_NAME" --title "Peep $GITHUB_REF_NAME" --notes "$(printf '%s\n\n%s\n\n%s\n' \
@@ -162,5 +144,5 @@ jobs:
             "Quem já tem o Peep recebe esta versão pelo botão Atualizar.")" \
             peep-linux-x86_64 peep-linux-x86_64.minisig \
             peep-windows-x86_64.exe peep-windows-x86_64.exe.minisig \
-            "Peep_${version}_x64-setup.exe" latest.json SHA256SUMS \
+            SHA256SUMS \
             peep.desktop peep.png install.sh install.ps1

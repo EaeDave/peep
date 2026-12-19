@@ -18,8 +18,8 @@ use crate::api::RUNTIME;
 
 const EVERY: Duration = Duration::from_secs(5 * 60 * 60);
 const LATEST: &str = "https://api.github.com/repos/EaeDave/peep/releases/latest";
-/// A chave do updater do app antigo (`tauri.conf.json`): a release continua assinada por ela, e o
-/// workflow de release confere as assinaturas com esta linha antes de publicar.
+/// A chave pública minisign das releases. O workflow de release confere as assinaturas com esta
+/// linha antes de publicar.
 const PUBLIC_KEY: &str = "RWTF6U2hBsVrOitUi7wiWUFw8xWBiM+z0B5Gsbspwvq4/6I2p0CpqhLZ";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -320,14 +320,13 @@ fn relaunch(exe: &Path) -> std::io::Error {
 mod tests {
     use super::*;
 
-    /// Gerada com `tauri signer generate` (chave descartável) e assinada com
-    /// `tauri signer sign --app-version 0.2.1`, como o workflow de release assina.
-    const TEST_KEY: &str = "RWSL8MnDZ33t5SnJFjDKAK+BsyqukHFC27WsDBCKlWZ2Mgzj5OAFq3Vo";
+    /// Chave descartável, assinada com `minisign -S -t` como o workflow de release assina.
+    const TEST_KEY: &str = "RWRBX3bXVO6l8FmzP/NkKddsZiX83F3df9PsGeq+sC/XczLAl66xL9Dr";
     const SIGNED: &[u8] = b"peep fixture\n";
-    const SIGNATURE: &str = "untrusted comment: signature from tauri secret key
-RUSL8MnDZ33t5U4Z6yiCXjzgSdEboNC9xa6UOuICbWmLvCglFppxXc79OG1mmsJrEg8wjMo+muRdJGt5zRM/TyPKC5F1354ziwo=
-trusted comment: timestamp:1797594593\tfile:fixture.bin\tversion:0.2.1
-zCc9OuyF54h/D9yLqxBPKOaBBqk6kIP0Rk10HAX9Uh3ULXARHgFNdEg0l0q5fgqBTZjZU6vOXyv/aBQntDdACQ==
+    const SIGNATURE: &str = "untrusted comment: signature from minisign secret key
+RURBX3bXVO6l8ODoyK9Mn/NYY5Zbdd5oSR4snfEkNUumNycsSBNqccsNnc80A84bnPvks0PdFtqHSl7V/mx3+IfPWhCtUczDqgU=
+trusted comment: timestamp:1797689838\tfile:fixture.bin\tversion:0.2.1
+XbfmccZxQ34XTdXiP3dg2jbWz1omHEdhUxSalZOFS4/BBcQ4vBkF5E0Jm+20DO2YfWMmPvHwaNeIg5zFtNewAA==
 ";
 
     #[test]

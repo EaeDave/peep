@@ -1,7 +1,7 @@
 # Usage: irm https://YOUR-PEEP-HOST/install.ps1 | iex
 # Or save this file, inspect it, then run: .\install.ps1
 # Installs the latest Peep for Windows x64 into %LOCALAPPDATA%\Programs\Peep with a Start menu
-# shortcut, and removes the old Tauri app if present. The configuration in %APPDATA%\peep is kept.
+# shortcut. The configuration in %APPDATA%\peep is kept.
 # No execution-policy or signature checks are bypassed.
 [CmdletBinding()]
 param()
@@ -71,25 +71,6 @@ try {
         }
     } elseif ($signature.Status -ne 'Valid') {
         throw "Windows rejected the app signature ($($signature.Status)). Nothing was installed."
-    }
-
-    # The old Tauri app (per-user NSIS install). Its silent uninstaller keeps app data; _?= keeps it
-    # in place so -Wait really waits. It also closes the old app if it is running.
-    $tauri = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Peep' -ErrorAction SilentlyContinue
-    if ($tauri -and $tauri.InstallLocation) {
-        $oldDirectory = $tauri.InstallLocation.Trim('"')
-        $uninstaller = Join-Path $oldDirectory 'uninstall.exe'
-        if (Test-Path -LiteralPath $uninstaller) {
-            Write-Host 'Removing the old Peep app...'
-            Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$oldDirectory" -Wait
-            Remove-Item -LiteralPath $uninstaller -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $oldDirectory -ErrorAction SilentlyContinue
-        }
-    }
-    $machineWide = Get-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -eq 'Peep' }
-    if ($machineWide) {
-        Write-Warning 'An older Peep installed for all users is still present. Remove it in Settings > Apps.'
     }
 
     $directory = Join-Path $env:LOCALAPPDATA 'Programs\Peep'
