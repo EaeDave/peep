@@ -125,9 +125,13 @@ struct Preview {
 }
 
 /// Os atalhos que o app tem de verdade (`main.rs` e o campo do chat).
-const SHORTCUTS: [(&str, &str); 5] = [
+const SHORTCUTS: [(&str, &str); 9] = [
     ("Ctrl B", "Recolher ou abrir a lateral"),
     ("Ctrl Q", "Fechar o Peep"),
+    ("F", "Tela cheia na sala"),
+    ("C", "Câmeras na tela cheia"),
+    ("Ctrl Shift S", "Compartilhar a tela"),
+    ("Ctrl Shift C", "Ligar ou desligar a câmera"),
     ("Enter", "Enviar a mensagem do chat"),
     ("Shift Enter", "Nova linha no chat"),
     ("Esc", "Fechar as configurações"),
