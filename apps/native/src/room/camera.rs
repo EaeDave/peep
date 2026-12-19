@@ -308,20 +308,26 @@ fn device(index: CameraIndex, stop: &AtomicBool) -> Result<Next<'static>, &'stat
             }
             Err(error) => {
                 log::warn!("câmera: {error}");
-                return Err(why_not(&error.to_string()));
+                return Err(why_not(
+                    &error.to_string(),
+                    "Não deu para abrir a câmera. Os detalhes ficam no peep.log.",
+                ));
             }
         }
     };
     // Quadros seguidos que não vieram ou não abriram: um engasgo passa, uma câmera muda não.
     let mut failures = 0;
+    // No Windows a câmera só liga no primeiro quadro: "em uso por outro app" chega aqui.
+    let mut last = String::new();
     Ok(Box::new(move || {
         if failures >= 30 {
-            return Err("A câmera parou de responder.");
+            return Err(why_not(&last, "A câmera parou de responder."));
         }
         let buffer = match camera.frame() {
             Ok(buffer) => buffer,
             Err(error) => {
                 log::warn!("câmera: {error}");
+                last = error.to_string();
                 failures += 1;
                 std::thread::sleep(Duration::from_millis(30));
                 return Ok(None);
@@ -362,8 +368,9 @@ fn device(index: CameraIndex, stop: &AtomicBool) -> Result<Next<'static>, &'stat
     }))
 }
 
-/// O motivo, em palavras de quem usa, pelo erro do sistema; o erro inteiro vai para o log.
-fn why_not(error: &str) -> &'static str {
+/// O motivo, em palavras de quem usa, pelo erro do sistema; sem um conhecido, `otherwise`. O erro
+/// inteiro vai para o log.
+fn why_not(error: &str, otherwise: &'static str) -> &'static str {
     let error = error.to_lowercase();
     let has = |codes: &[&str]| codes.iter().any(|code| error.contains(code));
     // Media Foundation: em uso (falha ao iniciar, tomada por outro app); Linux: EBUSY.
@@ -371,10 +378,10 @@ fn why_not(error: &str) -> &'static str {
         "A câmera está em uso por outro app."
     } else if has(&["0x80070005", "permission denied"]) {
         "O sistema não deixou o Peep usar a câmera. Confira a privacidade da câmera."
-    } else if has(&["no device", "no such device", "no such file"]) {
+    } else if has(&["0xc00d3ea2", "no device", "no such device", "no such file"]) {
         "A câmera não está mais conectada."
     } else {
-        "Não deu para abrir a câmera. Os detalhes ficam no peep.log."
+        otherwise
     }
 }
 
@@ -393,12 +400,13 @@ mod tests {
 
     #[test]
     fn a_camera_that_does_not_open_says_why() {
-        let busy = "Could not open device 0: Hardware MFT failed to start streaming (0xC00D3704)";
-        assert_eq!(why_not(busy), "A câmera está em uso por outro app.");
-        assert!(why_not("Acesso negado. (0x80070005)").contains("privacidade"));
-        assert!(why_not("Device or resource busy (os error 16)").contains("em uso"));
-        assert!(why_not("Could not open device 1: No device").contains("conectada"));
-        assert!(why_not("anything else").contains("peep.log"));
+        let why = |error| why_not(error, "outro");
+        let busy = "Could not read frame: Hardware MFT failed to start streaming (0xC00D3704)";
+        assert_eq!(why(busy), "A câmera está em uso por outro app.");
+        assert!(why("Acesso negado. (0x80070005)").contains("privacidade"));
+        assert!(why("Device or resource busy (os error 16)").contains("em uso"));
+        assert!(why("Could not open device 1: No device").contains("conectada"));
+        assert_eq!(why("anything else"), "outro");
     }
 
     /// O nokhwa desliga o Media Foundation quando a última câmera fecha. Antes, a thread da
