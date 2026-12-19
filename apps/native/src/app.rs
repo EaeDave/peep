@@ -33,6 +33,7 @@ use crate::chat::{Chat, ChatEvent, ChatServer, WIDTH as CHAT_WIDTH};
 use crate::config::{self, Config, sends_key_in_clear};
 use crate::connect::{Connect, ConnectEvent};
 use crate::link::{self, RoomLink};
+use crate::music::{self, Music};
 use crate::platform::{self, sounds::Sound};
 use crate::room::{Feed, Link, Member, MicSource, Options, Session, Snapshot};
 use crate::theme;
@@ -74,8 +75,10 @@ fn events(before: Option<&Snapshot>, after: &Snapshot) -> Vec<Event> {
             .find(|member| member.identity == identity)
             .cloned()
     };
+    // O Peep Music não é pessoa: entra e sai sem som nem aviso.
+    let person = |member: &&Member| !member.me && member.identity != music::BOT;
     let mut found = Vec::new();
-    for member in after.members.iter().filter(|member| !member.me) {
+    for member in after.members.iter().filter(person) {
         match find(before, &member.identity) {
             None => found.push(Event::Joined(member.name.clone())),
             Some(old) if member.screen && !old.screen => {
@@ -84,7 +87,7 @@ fn events(before: Option<&Snapshot>, after: &Snapshot) -> Vec<Event> {
             Some(_) => {}
         }
     }
-    for member in before.members.iter().filter(|member| !member.me) {
+    for member in before.members.iter().filter(person) {
         if find(after, &member.identity).is_none() {
             found.push(Event::Left(member.name.clone()));
         }
@@ -178,6 +181,14 @@ fn faces(members: &[Member]) -> Vec<Face> {
             ..Face::from(member)
         })
         .collect()
+}
+
+/// Quantas pessoas: o Peep Music aparece na lista, mas não conta.
+fn people(faces: &[Face]) -> usize {
+    faces
+        .iter()
+        .filter(|face| face.identity != music::BOT)
+        .count()
 }
 
 impl From<&Person> for Face {
@@ -311,6 +322,9 @@ struct Active {
     /// Nasce quando a sala conecta: o chat precisa saber quem sou eu nela.
     chat: Option<Entity<Chat>>,
     _chat: Vec<Subscription>,
+    /// O Peep Music da sala; `None` quando o servidor não tem música.
+    music: Option<Entity<Music>>,
+    _music: Option<Subscription>,
     /// Leva as mensagens de dados da sala ao chat.
     _data: Option<Task<()>>,
     /// O nome da janela ou tela que estou transmitindo; o seletor do Wayland não diz.
@@ -601,6 +615,7 @@ impl Peep {
                             room.label = label;
                         }
                     }
+                    this.sync_music(cx);
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -961,6 +976,8 @@ impl Peep {
             sliders: HashMap::new(),
             chat: None,
             _chat: Vec::new(),
+            music: None,
+            _music: None,
             _data: None,
             watching: None,
             videos: HashMap::new(),
@@ -1234,6 +1251,9 @@ impl Peep {
             // O que a sala espalhou com a conexão caída só está no histórico.
             chat.update(cx, |chat, cx| chat.load(cx));
         }
+        if let (Some(music), true) = (&room.music, reconnected) {
+            music.update(cx, |music, cx| music.load(cx));
+        }
         // Os dados da sala chegam por aqui, e não direto no chat: o chat é refeito quando a
         // janela volta da bandeja, e o receptor só é entregue uma vez.
         if let (None, Some(session)) = (&room._data, &room.session)
@@ -1246,6 +1266,23 @@ impl Peep {
                         let changed =
                             this.update(cx, |this, cx| this.link_changed(&packet.payload, cx));
                         if changed.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    // O estado do Peep Music só vale vindo dele.
+                    if packet.topic.as_deref() == Some(music::TOPIC) {
+                        if packet.from.as_deref() != Some(music::BOT) {
+                            continue;
+                        }
+                        let delivered = this.update(cx, |this, cx| {
+                            if let Some(music) =
+                                this.room.as_ref().and_then(|room| room.music.clone())
+                            {
+                                music.update(cx, |music, cx| music.on_data(&packet.payload, cx));
+                            }
+                        });
+                        if delivered.is_err() {
                             break;
                         }
                         continue;
@@ -1362,7 +1399,53 @@ impl Peep {
         }
         room.snapshot = Some(snapshot);
         room.refresh_column();
+        self.sync_music(cx);
         cx.notify();
+    }
+
+    /// Liga o Peep Music da sala aberta quando o servidor tem um e eu já estou na sala, e
+    /// desliga quando o servidor deixa de ter. Uma consulta que falhou não muda nada.
+    fn sync_music(&mut self, cx: &mut Context<Self>) {
+        let url = match &self.server {
+            // A chave vai em toda chamada: sem https, só servidor nesta máquina.
+            Some(Ok(server)) => server
+                .music
+                .as_deref()
+                .map(|url| url.trim_end_matches('/').to_owned())
+                .filter(|url| !url.is_empty() && !config::sends_key_in_clear(url)),
+            _ => return,
+        };
+        let secret = self.config.invite_secret.clone();
+        let Some(room) = &mut self.room else {
+            return;
+        };
+        let me = room
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.members.iter().find(|member| member.me))
+            .map(|me| me.identity.clone());
+        let music = match (url, me) {
+            (None, _) if room.music.is_some() => None,
+            (Some(url), Some(identity)) if room.music.is_none() => {
+                let server = music::Server {
+                    url,
+                    secret,
+                    code: room.code.clone(),
+                    identity,
+                };
+                let music = cx.new(|cx| Music::new(server, cx));
+                room._music = Some(cx.observe(&music, |_, _, cx| cx.notify()));
+                Some(music)
+            }
+            _ => return,
+        };
+        if music.is_none() {
+            room._music = None;
+        }
+        room.music = music.clone();
+        if let Some(chat) = &room.chat {
+            chat.update(cx, |chat, cx| chat.set_music(music, cx));
+        }
     }
 
     /// Um chat novo para a sala aberta, nesta janela. `None` antes de eu aparecer na sala.
@@ -1401,6 +1484,9 @@ impl Peep {
                 }
             }),
         ];
+        if let Some(music) = room.music.clone() {
+            chat.update(cx, |chat, cx| chat.set_music(Some(music), cx));
+        }
         room.chat = Some(chat);
     }
 
@@ -1862,6 +1948,22 @@ mod tests {
         assert_eq!(events(Some(&after), &snapshot(Link::Reconnecting, &[])), []);
         let back = snapshot(Link::Connected, &[("Davi", false), ("Léo", false)]);
         assert_eq!(events(Some(&snapshot(Link::Reconnecting, &[])), &back), []);
+    }
+
+    #[test]
+    fn the_music_bot_is_not_a_person() {
+        let mut room = snapshot(Link::Connected, &[("Davi", false), ("Ana", false)]);
+        let before = room.clone();
+        let mut bot = room.members[1].clone();
+        bot.identity = music::BOT.into();
+        bot.name = crate::room::MUSIC_NAME.into();
+        room.members.push(bot);
+        // Entra sem som nem aviso, e não conta.
+        assert_eq!(events(Some(&before), &room), []);
+        assert_eq!(events(Some(&room), &before), []);
+        assert_eq!(people(&faces(&room.members)), 2);
+        assert_eq!(crate::room::default_volume(crate::room::MUSIC_NAME), 0.4);
+        assert_eq!(crate::room::default_volume("Ana"), 1.);
     }
 
     #[test]

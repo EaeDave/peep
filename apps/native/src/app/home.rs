@@ -205,6 +205,7 @@ mod tests {
                 room("Trabalho", vec![]),
                 room("", vec![person("Ana", true)]),
             ],
+            music: None,
         };
         let found: Vec<_> = live(&server)
             .map(|(room, p)| (room.label(), p.name.as_str()))

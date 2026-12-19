@@ -8,6 +8,7 @@ mod chat;
 mod config;
 mod connect;
 mod link;
+mod music;
 mod platform;
 mod room;
 mod theme;
@@ -114,6 +115,8 @@ fn main() {
         update::from_terminal();
     }
     update::start();
+    // O yt-dlp e o Deno do Peep Music, logo depois de instalar ou atualizar.
+    music::tools::prepare();
 
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
     // O sistema entrega o link `peep://` como argumento.
