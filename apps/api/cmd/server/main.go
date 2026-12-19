@@ -37,8 +37,6 @@ func main() {
 		InviteSecret: mustEnv("INVITE_SECRET"),
 		PublicWSURL:  mustEnv("PUBLIC_LIVEKIT_WS_URL"),
 		ServerName:   os.Getenv("SERVER_NAME"),
-		// Tauri origins are always allowed (Windows client).
-		AllowedOrigins:    []string{"tauri://localhost", "http://tauri.localhost"},
 		AdminUser:         os.Getenv("ADMIN_USER"),
 		AdminPassword:     os.Getenv("ADMIN_PASSWORD"),
 		DiscordWebhookURL: os.Getenv("DISCORD_WEBHOOK_URL"),

@@ -58,8 +58,9 @@ scripts/release.sh patch        # ou minor, major, X.Y.Z
 ```
 
 O script sobe a versão em `apps/native/Cargo.toml` e cria a tag. O GitHub
-Actions compila para Linux e Windows, assina com minisign e publica a release
-com o `latest.json`, que os apps instalados leem para se atualizar.
+Actions compila para Linux e Windows, assina cada binário com minisign e publica
+a release. Os apps instalados olham a última release do GitHub e só trocam o
+executável se a assinatura e a versão assinada conferirem.
 
 > [!IMPORTANT]
 > A chave privada minisign e a senha dela ficam nos secrets do repositório
