@@ -534,6 +534,14 @@ mod tests {
     }
 
     #[test]
+    fn unknown_corner_falls_back_to_bottom_right() {
+        let config: Config = serde_json::from_str(r#"{"camerasCorner":"topLeft"}"#).unwrap();
+        assert_eq!(config.cameras_corner, Corner::TopLeft);
+        let config: Config = serde_json::from_str(r#"{"camerasCorner":"meio"}"#).unwrap();
+        assert_eq!(config.cameras_corner, Corner::BottomRight);
+    }
+
+    #[test]
     fn servers_are_added_switched_and_removed_without_repeating_an_address() {
         let mut config = Config {
             api_url: "https://a.b".into(),

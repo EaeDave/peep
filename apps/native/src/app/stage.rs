@@ -400,14 +400,14 @@ impl Peep {
                 .children(blocks)
                 .when(rest > 0, |column| {
                     column.child(
-                        h_flex()
-                            .h(MORE)
-                            .justify_center()
+                        h_flex().h(MORE).justify_center().child(
+                            // Fundo opaco: o botão é translúcido e some sobre vídeo claro.
                             // Apertar o +N não começa a arrastar a coluna.
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                // Fundo opaco: o botão é translúcido e some sobre vídeo claro.
-                                div().rounded(cx.theme().radius).bg(rgb(theme::DEEP)).child(
+                            div()
+                                .rounded(cx.theme().radius)
+                                .bg(rgb(theme::DEEP))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
                                     Button::new("mais-cameras")
                                         .small()
                                         .label(format!("+{rest}"))
@@ -416,7 +416,7 @@ impl Peep {
                                             this.toggle_fullscreen(window, cx)
                                         })),
                                 ),
-                            ),
+                        ),
                     )
                 })
                 .on_mouse_down(

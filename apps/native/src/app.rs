@@ -325,6 +325,13 @@ impl Active {
             return;
         };
         let now = Instant::now();
+        // Quem saiu da sala não precisa mais da hora em que falou.
+        self.spoke.retain(|identity, _| {
+            snapshot
+                .members
+                .iter()
+                .any(|member| &member.identity == identity)
+        });
         for member in snapshot.members.iter().filter(|member| member.speaking) {
             match self.spoke.get_mut(&member.identity) {
                 Some(at) => *at = now,
