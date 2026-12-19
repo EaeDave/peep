@@ -261,6 +261,8 @@ fn capture(
                 width as i32,
                 height as i32,
             );
+            // Espelhada, como num espelho: só a própria imagem; quem assiste recebe sem espelho.
+            mirror(&mut bgra, width);
             slot.put(Picture {
                 width,
                 height,
@@ -277,6 +279,13 @@ fn capture(
         }
     }
     Ok(())
+}
+
+/// Inverte cada linha de pixels BGRA da esquerda para a direita.
+fn mirror(bgra: &mut [u8], width: u32) {
+    for row in bgra.chunks_exact_mut(width as usize * 4) {
+        row.as_chunks_mut::<4>().0.reverse();
+    }
 }
 
 /// Um degradê em 1280 × 720 que desce com o tempo.
@@ -442,5 +451,14 @@ mod tests {
             Lens::of(Some("{guid}")),
             Lens::Device(CameraIndex::String(_))
         ));
+    }
+
+    #[test]
+    fn my_own_picture_is_mirrored_left_to_right() {
+        // 3 × 2 pixels; cada pixel tem os 4 bytes iguais ao seu número.
+        let mut bgra: Vec<u8> = [1, 2, 3, 4, 5, 6].iter().flat_map(|p| [*p; 4]).collect();
+        mirror(&mut bgra, 3);
+        let pixels: Vec<u8> = bgra.chunks(4).map(|pixel| pixel[0]).collect();
+        assert_eq!(pixels, [3, 2, 1, 6, 5, 4]);
     }
 }

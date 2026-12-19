@@ -363,6 +363,21 @@ fn column_cameras<'a>(
         .map(|member| member.identity.as_str())
 }
 
+/// A minha câmera ligada, que fica por último na coluna da tela cheia sem ocupar uma das vagas.
+/// Fora quando ela mesma está no palco.
+fn my_column_camera<'a>(
+    snapshot: &'a Snapshot,
+    watching: Option<&(String, Feed)>,
+) -> Option<&'a Member> {
+    snapshot.members.iter().find(|member| {
+        member.me
+            && member.camera
+            && !watching.is_some_and(|(identity, feed)| {
+                *feed == Feed::Camera && *identity == member.identity
+            })
+    })
+}
+
 /// A sala privada em que entrei, pelo link ou criando. As requisições dela vão todas com a chave
 /// de convidado, e voltar a ela entra pelo link de novo.
 struct Private {
@@ -997,7 +1012,12 @@ impl Peep {
             .column
             .iter()
             .filter(|_| !strip && cameras)
-            .map(|identity| (identity.clone(), Feed::Camera));
+            .map(|identity| (identity.clone(), Feed::Camera))
+            .chain(
+                my_column_camera(snapshot, room.watching.as_ref())
+                    .filter(|_| !strip && cameras)
+                    .map(|me| (me.identity.clone(), Feed::Camera)),
+            );
         let wanted: HashSet<(String, Feed)> = snapshot
             .members
             .iter()
