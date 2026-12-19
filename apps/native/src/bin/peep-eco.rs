@@ -1698,8 +1698,9 @@ async fn alone(checks: &mut Checks) -> Result<()> {
 
 /// `peep-eco gente CÓDIGO Nome...`: põe estas pessoas na sala com um tom no lugar do microfone,
 /// falando e calando em turnos, para conferir a janela. Cada uma assiste a tela de quem estiver
-/// transmitindo; digitar o nome dela (uma linha) desliga ou religa o assistir, e `tela Nome`
-/// liga ou desliga a transmissão da tela de teste dela (com a miniatura). Sai com Ctrl+C.
+/// transmitindo; digitar o nome dela (uma linha) desliga ou religa o assistir, `tela Nome`
+/// liga ou desliga a transmissão da tela de teste dela (com a miniatura) e `camera Nome`, a
+/// câmera de teste. Sai com Ctrl+C.
 async fn people(code: &str, names: &[String]) -> Result<()> {
     let mut sessions = Vec::new();
     for (turn, name) in names.iter().enumerate() {
@@ -1733,6 +1734,15 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
         tokio::select! {
             _ = beat.tick() => {}
             Some(line) = typed.recv() => {
+                if let Some(turn) = line
+                    .strip_prefix("camera ")
+                    .and_then(|name| names.iter().position(|n| n == name))
+                {
+                    let on = !sessions[turn].snapshot().borrow().camera;
+                    sessions[turn].choose_camera(Some("teste".to_owned()));
+                    sessions[turn].set_camera(on);
+                    continue;
+                }
                 let (screen, name) = match line.strip_prefix("tela ") {
                     Some(name) => (true, name),
                     None => (false, line.as_str()),
