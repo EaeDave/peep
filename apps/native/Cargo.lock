@@ -6559,6 +6559,7 @@ dependencies = [
  "self-replace",
  "serde",
  "serde_json",
+ "sha2",
  "smallvec",
  "sysinfo",
  "tokio",
@@ -6567,6 +6568,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-registry",
  "zbus 5.19.0",
+ "zip",
 ]
 
 [[package]]

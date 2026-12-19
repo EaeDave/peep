@@ -49,6 +49,9 @@ pub struct Server {
     #[serde(default)]
     pub name: String,
     pub rooms: Vec<Room>,
+    /// Onde o Peep Music responde; sem ele o servidor não tem música e nada dela aparece.
+    #[serde(default)]
+    pub music: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -59,7 +59,8 @@ static STATE: LazyLock<watch::Sender<UpdateState>> =
     LazyLock::new(|| watch::channel(UpdateState::Idle).0);
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+/// Também baixa o yt-dlp e o Deno do Peep Music: arquivos grandes do GitHub.
+pub(crate) static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         // A API do GitHub recusa pedido sem User-Agent.
         .user_agent(concat!("peep/", env!("CARGO_PKG_VERSION")))

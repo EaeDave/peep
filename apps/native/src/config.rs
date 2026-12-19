@@ -164,6 +164,23 @@ impl Config {
         dir.join("peep").join("config.json")
     }
 
+    /// A pasta de dados do app: o yt-dlp e o Deno do Peep Music, e as músicas antes do envio.
+    pub fn data_dir() -> PathBuf {
+        #[cfg(windows)]
+        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+        #[cfg(not(windows))]
+        let dir = std::env::var_os("XDG_DATA_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::home_dir()
+                    .unwrap_or_default()
+                    .join(".local")
+                    .join("share")
+            });
+        dir.join("peep")
+    }
+
     /// Arquivo ausente ou ilegível vira configuração vazia: o app abre em Conectar a um servidor.
     /// O arquivo de antes, de um servidor só, ganha a lista com ele.
     pub fn load(path: &Path) -> Self {
@@ -330,7 +347,9 @@ impl Config {
                 .get(name)
                 .copied()
                 .filter(|volume| volume.is_finite())
-                .map_or(1., |volume| volume.clamp(0., 2.))
+                .map_or(crate::room::default_volume(name), |volume| {
+                    volume.clamp(0., 2.)
+                })
         }
     }
 }

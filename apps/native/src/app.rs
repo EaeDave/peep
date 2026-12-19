@@ -1331,7 +1331,11 @@ impl Peep {
                 room.sliders
                     .entry((member.identity.clone(), stream))
                     .or_insert_with(|| {
-                        let percent = saved.get(&member.name).copied().unwrap_or(1.) * 100.;
+                        let percent = saved
+                            .get(&member.name)
+                            .copied()
+                            .unwrap_or_else(|| crate::room::default_volume(&member.name))
+                            * 100.;
                         let slider = cx.new(|_| {
                             SliderState::new()
                                 .min(0.)

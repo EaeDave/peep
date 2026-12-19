@@ -579,7 +579,11 @@ impl Peep {
         } else {
             &self.config.volumes
         };
-        let percent = volumes.get(face.name.as_ref()).copied().unwrap_or(1.) * 100.;
+        let percent = volumes
+            .get(face.name.as_ref())
+            .copied()
+            .unwrap_or_else(|| crate::room::default_volume(&face.name))
+            * 100.;
         Some(
             v_flex()
                 .gap_2()

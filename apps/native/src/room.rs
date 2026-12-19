@@ -77,6 +77,14 @@ const WATCHING: &str = "assistindo";
 /// O atributo em que cada um diz que desligou o som ("1"): todos veem o fone cortado.
 const DEAFENED: &str = "ensurdecido";
 
+/// O nome do Peep Music na sala. Ele entra mais baixo que as vozes.
+pub const MUSIC_NAME: &str = "Peep Music";
+
+/// O volume de quem ainda não foi ajustado: o normal, e 40% para o Peep Music.
+pub fn default_volume(name: &str) -> f32 {
+    if name == MUSIC_NAME { 0.4 } else { 1.0 }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum MicSource {
     /// Um microfone, pelo id que `devices` devolve; `None` é o padrão do sistema.
@@ -656,7 +664,7 @@ impl Engine {
             .get(identity)
             .or_else(|| saved.get(name))
             .copied()
-            .unwrap_or(1.0)
+            .unwrap_or_else(|| default_volume(name))
     }
 
     /// Abre ou fecha o microfone conforme o estado. Fechado, a trilha fica muda para os outros.
