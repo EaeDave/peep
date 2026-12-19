@@ -30,7 +30,7 @@ use gpui_kit::{
 
 use crate::api::{self, Person, Server};
 use crate::chat::{Chat, ChatEvent, ChatServer, WIDTH as CHAT_WIDTH};
-use crate::config::{self, Config, normalize_code, sends_key_in_clear};
+use crate::config::{self, Config, sends_key_in_clear};
 use crate::connect::{Connect, ConnectEvent};
 use crate::link::{self, RoomLink};
 use crate::platform::{self, sounds::Sound};
@@ -378,8 +378,8 @@ fn my_column_camera<'a>(
     })
 }
 
-/// A sala privada em que entrei, pelo link ou criando. As requisições dela vão todas com a chave
-/// de convidado, e voltar a ela entra pelo link de novo.
+/// A sala privada em que entrei, pelo link ou criando. As requisições dela vão todas com o passe
+/// da sala (a chave sozinha não a abre), e voltar a ela entra pelo link de novo.
 struct Private {
     code: String,
     link: String,
@@ -387,13 +387,10 @@ struct Private {
     api_url: String,
     /// Onde o link abre: `{site}/s/{link}`.
     site: String,
-    /// A chave de convidado da última entrada.
-    // shortcut: ela vence em 24 h; numa sala que dure mais que isso o chat para até a próxima
-    // entrada, que traz outra.
+    /// O passe da última entrada.
+    // shortcut: ele vence em 24 h; numa sala que dure mais que isso o chat para até a próxima
+    // entrada, que traz outro.
     bearer: String,
-    /// Nenhum servidor salvo é o dela (convidado): a lateral só tem esta sala, e o servidor é só
-    /// o nome dele.
-    guest: bool,
 }
 
 pub struct Peep {
@@ -608,19 +605,24 @@ impl Peep {
     }
 
     fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_form(None, window, cx);
+        let config = self.config.clone();
+        self.open_form(config, None, None, window, cx);
     }
 
     /// Conectar a um servidor, ou só o nome para entrar pelo link (`only_name` é o título).
+    /// `shown` é o que o formulário mostra preenchido.
     fn open_form(
         &mut self,
+        shown: Config,
         only_name: Option<String>,
+        notice: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Sem servidor salvo nem sala privada não há para onde voltar.
-        let back = only_name.is_some() || self.config.ready() || self.private.is_some();
-        let connect = cx.new(|cx| Connect::new(&self.config, only_name, back, window, cx));
+        // Sem servidor salvo não há para onde voltar.
+        let back = only_name.is_some() || self.config.ready();
+        let connect =
+            cx.new(|cx| Connect::new(&shown, only_name, notice, back, window, cx));
         self._connect_events = Some(cx.subscribe_in(
             &connect,
             window,
@@ -634,20 +636,21 @@ impl Peep {
                         this.config.remember_current();
                         this.save_soon(cx);
                         this.poll(cx);
+                        // O link que pediu a chave: agora o servidor dele está salvo.
+                        if let Some(link) = this.pending.take() {
+                            this.follow_link(link, window, cx);
+                        }
                     }
                     ConnectEvent::Named(name) => {
                         this.config.name = name.clone();
                         this.save_soon(cx);
                         if let Some(link) = this.pending.take() {
-                            match this.resolve(&link) {
-                                Ok((api, saved)) => this.join_link(link, api, saved, window, cx),
-                                Err(why) => window.push_notification(why, cx),
-                            }
+                            this.follow_link(link, window, cx);
                         }
                     }
                     ConnectEvent::Cancelled => {
                         this.pending = None;
-                        if !this.config.ready() && this.private.is_none() {
+                        if !this.config.ready() {
                             return this.open_connect(window, cx);
                         }
                     }
@@ -660,30 +663,28 @@ impl Peep {
         cx.notify();
     }
 
-    /// Segue um link de sala privada: entra nela, com o servidor salvo que é o dela ou como
-    /// convidado. Num servidor que não está salvo (ou sem nome salvo), antes mostra o nome e o
-    /// servidor e espera um clique: o link pode vir de qualquer um.
+    /// Segue o link de uma sala: entra nela com a chave do servidor salvo que é o dela. O link
+    /// sozinho não abre nada: de um servidor ainda não salvo, antes pede o endereço (já
+    /// preenchido) e a chave; sem nome salvo, pede o nome.
     pub fn follow_link(&mut self, link: RoomLink, window: &mut Window, cx: &mut Context<Self>) {
         let (api, saved) = match self.resolve(&link) {
             Ok(found) => found,
             Err(why) => return window.push_notification(why, cx),
         };
-        // A sala privada em que já estou é desse servidor: já foi aceito.
-        let known = saved
-            || self
-                .private
-                .as_ref()
-                .is_some_and(|private| config::same(&private.api_url, &api));
-        if !known || self.config.name.is_empty() {
-            let title = if saved {
-                "Entrar na sala".to_owned()
-            } else {
-                format!("Entrar em {}", config::host(&api))
-            };
+        if !saved {
+            let mut shown = self.config.clone();
+            shown.api_url = api;
+            shown.invite_secret = String::new();
             self.pending = Some(link);
-            return self.open_form(Some(title), window, cx);
+            let notice = Some("Conecte com a chave do servidor para abrir este link");
+            return self.open_form(shown, None, notice, window, cx);
         }
-        self.join_link(link, api, saved, window, cx);
+        if self.config.name.is_empty() {
+            self.pending = Some(link);
+            let config = self.config.clone();
+            return self.open_form(config, Some("Entrar na sala".into()), None, window, cx);
+        }
+        self.join_link(link, api, window, cx);
     }
 
     /// A room-api do link e se ela é de um servidor salvo; o aviso quando não dá para seguir.
@@ -706,56 +707,59 @@ impl Peep {
         Ok((api, saved))
     }
 
-    /// Entra pelo link na room-api `api`, já aceita.
-    fn join_link(
-        &mut self,
-        link: RoomLink,
-        api: String,
-        saved: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // O site do link (`web`) só vale para o convidado: o servidor salvo tem o dele, e um link
-        // com outro `web` faria cada link copiado ir para um site de terceiros.
-        let site = match &link.web {
-            Some(web) if !saved => web.clone(),
-            _ => self.config.site_of(&api),
-        };
-        let asked = api::invite(api.clone(), link.link.clone(), self.config.name.clone());
+    /// Entra pelo link na room-api `api`, que é de um servidor salvo: vai com a chave dele.
+    fn join_link(&mut self, link: RoomLink, api: String, window: &mut Window, cx: &mut Context<Self>) {
+        // O site do servidor salvo: um link com outro `web` faria cada link copiado ir para um
+        // site de terceiros.
+        let site = self.config.site_of(&api);
+        let secret = self
+            .config
+            .servers
+            .iter()
+            .find(|saved| config::same(&saved.api_url, &api))
+            .map(|saved| saved.invite_secret.clone())
+            .unwrap_or_default();
+        let asked = api::invite(
+            api.clone(),
+            secret,
+            link.link.clone(),
+            self.config.name.clone(),
+        );
         self._creating = Some(cx.spawn_in(window, async move |this, cx| {
             let invited = asked.await;
             this.update_in(cx, |this, window, cx| match invited {
-                Ok(invited) => {
-                    let private = Private {
-                        code: invited.code.clone(),
-                        link: link.link,
-                        api_url: api,
-                        site,
-                        bearer: invited.guest.clone(),
-                        guest: !saved,
-                    };
-                    this.enter_private(private, invited, cx);
-                }
-                Err(error) => {
-                    window.push_notification(
-                        match error {
-                            api::Error::Missing => "Link inválido",
-                            api::Error::Key => "Chave recusada",
-                            api::Error::Offline => "Servidor não respondeu",
-                        },
-                        cx,
-                    );
-                    // Sem servidor nem sala, só resta conectar.
-                    if !this.config.ready() && this.private.is_none() && this.connect.is_none() {
-                        this.open_connect(window, cx);
+                Ok(invited) => match invited.pass.clone() {
+                    Some(pass) => {
+                        let private = Private {
+                            code: invited.code.clone(),
+                            link: link.link,
+                            api_url: api,
+                            site,
+                            bearer: pass,
+                        };
+                        this.enter_private(private, invited, cx);
                     }
-                }
+                    // Fixa ou temporária: vai para o servidor dela e entra como pela lista.
+                    None => {
+                        this.switch_server(&api, cx);
+                        let (code, join) = (invited.code, invited.join);
+                        this.start(code, false, async move { Ok((join, None)) }, cx);
+                    }
+                },
+                Err(error) => window.push_notification(
+                    match error {
+                        api::Error::Missing => "Link inválido",
+                        api::Error::Key => "Chave recusada",
+                        api::Error::Offline => "Servidor não respondeu",
+                    },
+                    cx,
+                ),
             })
             .ok();
         }));
     }
 
-    /// Acabou de entrar pelo link: vai para o servidor da sala (ou vira convidado) e abre a sala.
+    /// Acabou de entrar pelo link de uma sala privada: vai para o servidor dela e abre a sala.
     fn enter_private(&mut self, private: Private, invited: api::Invited, cx: &mut Context<Self>) {
         self.connect = None;
         // O link da sala em que já estou: só o link e a chave mudam, a chamada segue.
@@ -771,38 +775,10 @@ impl Peep {
             self.private = Some(private);
             return self.set_bearer(&code, bearer, cx);
         }
-        if private.guest {
-            // Na sala de um servidor desconhecido o microfone entra fechado: abre quem quiser.
-            if !self.config.muted {
-                self.config.muted = true;
-                self.save_soon(cx);
-            }
-            // A sala que estiver aberta é de outro servidor.
-            self.leave(None, cx);
-            self._poll = None;
-            self.missed = false;
-            let server = Server {
-                name: invited.server_name,
-                rooms: Vec::new(),
-            };
-            self.sync_thumbs(&server, cx);
-            self.server_name = if server.name.is_empty() {
-                config::host(&private.api_url).to_string().into()
-            } else {
-                server.name.clone().into()
-            };
-            self.server = Some(Ok(server));
-        } else {
-            self.switch_server(&private.api_url, cx);
-        }
+        self.switch_server(&private.api_url, cx);
         let (code, join) = (private.code.clone(), invited.join);
         self.private = Some(private);
         self.start(code, true, async move { Ok((join, None)) }, cx);
-    }
-
-    /// Convidado: só a sala do link, sem a chave do servidor.
-    fn is_guest(&self) -> bool {
-        self.private.as_ref().is_some_and(|private| private.guest)
     }
 
     /// A sala privada `code`, se for ela.
@@ -810,7 +786,7 @@ impl Peep {
         self.private.as_ref().filter(|private| private.code == code)
     }
 
-    /// A room-api e a chave das requisições da sala `code`: a de convidado na sala privada.
+    /// A room-api e a chave das requisições da sala `code`: o passe na sala privada.
     fn access(&self, code: &str) -> (String, String) {
         match self.private_of(code) {
             Some(private) => (private.api_url.clone(), private.bearer.clone()),
@@ -872,18 +848,19 @@ impl Peep {
         // Quem escolheu outra sala enquanto uma era criada não é levado para a criada.
         self._creating = None;
         let name = self.config.name.clone();
-        // A sala privada se entra sempre pelo link: ele é o que vale, e traz a chave de convidado.
+        // A sala privada se entra sempre pelo link, com a chave: ele é o que vale, e traz o passe.
         let by_link = self
             .private_of(&code)
             .map(|private| (private.api_url.clone(), private.link.clone()));
         let private = by_link.is_some();
         let (base, secret) = self.access(&code);
+        let key = self.config.invite_secret.clone();
         let asked_code = code.clone();
         let asked = async move {
             match by_link {
-                Some((api, link)) => api::invite(api, link, name)
+                Some((api, link)) => api::invite(api, key, link, name)
                     .await
-                    .map(|invited| (invited.join, Some(invited.guest))),
+                    .map(|invited| (invited.join, invited.pass)),
                 None => api::join(base, secret, asked_code, name)
                     .await
                     .map(|join| (join, None)),
@@ -893,7 +870,7 @@ impl Peep {
     }
 
     /// Abre a sala `code` com a entrada que `asked` traz: o que a room-api devolveu e, pelo
-    /// link, a chave de convidado nova.
+    /// link da sala privada, o passe novo.
     fn start(
         &mut self,
         code: String,
@@ -929,9 +906,8 @@ impl Peep {
                         api::Error::Offline => "Servidor não respondeu",
                     };
                     this.update(cx, |this, cx| {
-                        // Quem tem a chave volta às salas do servidor; o convidado fica com a
-                        // sala, para ver que o link não vale mais.
-                        if matches!(error, api::Error::Missing) && !this.is_guest() {
+                        // A sala privada que não existe mais sai: volta às salas do servidor.
+                        if matches!(error, api::Error::Missing) {
                             this.private.take_if(|private| private.code == entered);
                         }
                         this.leave(Some(reason.into()), cx)
@@ -1443,7 +1419,6 @@ impl Peep {
                         site: this.config.site_of(&api_url),
                         api_url,
                         bearer: String::new(),
-                        guest: false,
                     });
                     this.copy_link(window, cx);
                     this.enter(code, cx);
@@ -1473,26 +1448,19 @@ impl Peep {
         }
     }
 
-    /// Entra pelo link colado no Início. O código de uma sala aberta também vale.
+    /// Entra pelo link colado no Início. Código não vale: a sala se abre pela lista ou pelo link.
     fn enter_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.code.read(cx).value();
-        let found = link::parse(&typed).map(Ok).or_else(|| {
-            // O convidado só tem a chave da sala dele.
-            normalize_code(&typed).filter(|_| !self.is_guest()).map(Err)
-        });
-        let Some(found) = found else {
+        let Some(link) = link::parse(&self.code.read(cx).value()) else {
             self.code_error = Some("Link inválido");
             return cx.notify();
         };
         self.code
             .update(cx, |input, cx| input.set_value("", window, cx));
-        match found {
-            Ok(link) => self.follow_link(link, window, cx),
-            Err(code) => self.enter(code, cx),
-        }
+        self.follow_link(link, window, cx);
     }
 
-    /// Convidar: na sala privada copia o link; na aberta, o código.
+    /// Convidar: copia o link da sala, de qualquer tipo. O da privada já está aqui; o das
+    /// outras vem do servidor.
     fn copy_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = &self.room else {
             return;
@@ -1500,8 +1468,24 @@ impl Peep {
         if self.private_of(&room.code).is_some() {
             return self.copy_link(window, cx);
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(room.code.clone()));
-        window.push_notification("Código copiado", cx);
+        let (base, secret) = self.access(&room.code);
+        let site = self.config.site_of(&base);
+        let asked = api::room_link(base, secret, room.code.clone());
+        self._linking = Some(cx.spawn_in(window, async move |this, cx| {
+            let answer = asked.await;
+            this.update_in(cx, |this, window, cx| {
+                this._linking = None;
+                match answer {
+                    Ok(link) => {
+                        let shared = link::web(&site, &link);
+                        cx.write_to_clipboard(ClipboardItem::new_string(shared));
+                        window.push_notification("Link copiado", cx);
+                    }
+                    Err(_) => window.push_notification("O link não foi copiado", cx),
+                }
+            })
+            .ok();
+        }));
     }
 
     fn copy_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1512,8 +1496,8 @@ impl Peep {
         }
     }
 
-    /// Alguém trocou o link da sala privada: a chave de convidado do link antigo parou de valer.
-    /// Entrar pelo link novo traz a nova; a entrada no LiveKit que vem junto fica sem uso.
+    /// Alguém trocou o link da sala privada: o passe do link antigo parou de valer. Entrar pelo
+    /// link novo traz o novo; a entrada no LiveKit que vem junto fica sem uso.
     fn link_changed(&mut self, payload: &[u8], cx: &mut Context<Self>) {
         #[derive(serde::Deserialize)]
         struct Changed {
@@ -1536,13 +1520,18 @@ impl Peep {
         private.link = link.clone();
         let (code, asked) = (
             private.code.clone(),
-            api::invite(private.api_url.clone(), link, self.config.name.clone()),
+            api::invite(
+                private.api_url.clone(),
+                self.config.invite_secret.clone(),
+                link,
+                self.config.name.clone(),
+            ),
         );
         self._refreshing = Some(cx.spawn(async move |this, cx| {
             let invited = asked.await;
             this.update(cx, |this, cx| {
-                if let Ok(invited) = invited {
-                    this.set_bearer(&code, invited.guest, cx);
+                if let Some(pass) = invited.ok().and_then(|invited| invited.pass) {
+                    this.set_bearer(&code, pass, cx);
                 }
                 this._refreshing = None;
             })
@@ -1550,9 +1539,9 @@ impl Peep {
         }));
     }
 
-    /// Guarda a chave de convidado nova da sala privada `code`, e o chat aberto passa a usá-la.
-    // shortcut: a miniatura da tela segue com a chave da entrada e para depois de uma troca de
-    // link; ninguém a vê numa sala que não está na lista. Levar a chave ao motor se isso mudar.
+    /// Guarda o passe novo da sala privada `code`, e o chat aberto passa a usá-lo.
+    // shortcut: a miniatura da tela segue com o passe da entrada e para depois de uma troca de
+    // link; ninguém a vê numa sala que não está na lista. Levar o passe ao motor se isso mudar.
     fn set_bearer(&mut self, code: &str, bearer: String, cx: &mut Context<Self>) {
         let Some(private) = self.private.as_mut().filter(|private| private.code == code) else {
             return;
@@ -1588,7 +1577,7 @@ impl Peep {
                 };
                 if let Some(private) = this.private.as_mut().filter(|p| p.code == code) {
                     private.link = answer.link.clone();
-                    this.set_bearer(&code, answer.guest, cx);
+                    this.set_bearer(&code, answer.pass, cx);
                 }
                 // Copiado mesmo se a pessoa já saiu da sala: o antigo não vale mais, e o novo
                 // só existe aqui.

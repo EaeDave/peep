@@ -10,8 +10,9 @@ próprio servidor.
 - **Câmera e chat:** câmera na grade, chat com imagens e arquivos.
 - **Salas:** fixas, criadas no painel, ou temporárias (`KJ7-29F`), que somem
   quando a última pessoa sai. Uma sala temporária pode ser aberta, visível para
-  todo o servidor, ou privada: só entra quem recebe o link, mesmo sem a chave do
-  servidor, e o link pode ser trocado a qualquer momento.
+  todo o servidor, ou privada: fora da lista, só entra quem recebe o link, e o
+  link pode ser trocado a qualquer momento. Toda sala tem link no Convidar, e
+  o link só abre a sala para quem tem a chave do servidor.
 - **No dia a dia:** fica na bandeja, abre uma vez só, toca sons e avisa quando
   alguém entra ou começa a transmitir. Atualiza sozinho com um clique.
 

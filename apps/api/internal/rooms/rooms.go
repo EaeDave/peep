@@ -70,7 +70,7 @@ func newCode() string {
 type entry struct {
 	createdAt, lastSeen time.Time
 	private             bool
-	// A private room's LiveKit creation time and link generation: guest bearers must match both.
+	// A private room's LiveKit creation time and link generation: room passes must match both.
 	lkCreated int64
 	gen       int
 }

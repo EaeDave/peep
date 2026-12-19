@@ -73,9 +73,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /rooms/{code}/files", s.roomAuth(s.chatUpload))
 	mux.Handle("POST /rooms/{code}/preview", s.roomAuth(s.previewPost))
 	mux.Handle("GET /rooms/{code}/preview/{identity}", s.roomAuth(s.previewGet))
+	mux.Handle("GET /rooms/{code}/link", s.roomAuth(s.roomLink))
 	mux.Handle("POST /rooms/{code}/link", s.roomAuth(s.rotateLink))
-	// No auth: the link is the key to its one room.
-	mux.HandleFunc("POST /invites/{link}/join", s.inviteJoin)
+	// The link only takes a key holder straight into its room.
+	mux.Handle("POST /invites/{link}/join", s.auth(s.inviteJoin))
 	// No auth: <img>/<video> can't send headers; the 128-bit id is the capability.
 	mux.HandleFunc("GET /files/{id}", s.chatFile)
 	if s.adminEnabled() {
@@ -170,9 +171,9 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 	if b.Private {
 		// Never announced: the code would let any key holder in.
 		s.store.SetPrivate(code, rm.CreationTime, 0, time.Now())
-		res["link"] = s.link(rm, 0)
-		// Even the creator enters through this: the server key does not open a private room.
-		res["guest"] = s.guestBearer(code, rm.CreationTime, 0, time.Now().Add(GuestTTL))
+		res["link"] = s.link(code, rm.CreationTime, 0)
+		// The key alone does not open a private room: its routes take this pass.
+		res["pass"] = s.passBearer(code, rm.CreationTime, 0, time.Now().Add(PassTTL))
 		slog.Info("private room created", "code", code)
 	} else {
 		slog.Info("room created", "code", code)

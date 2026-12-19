@@ -130,10 +130,10 @@ function Landing() {
   );
 }
 
-function PrivateRoom({ link }: { link: string }) {
+function RoomInvite({ link }: { link: string }) {
   const href = deepLink(link, process.env.PEEP_API_URL ?? "", origin);
   useEffect(() => {
-    document.title = "Sala privada · Peep";
+    document.title = "Convite · Peep";
     // A hidden iframe tries the app without leaving the page (unknown schemes show an error page).
     const frame = document.createElement("iframe");
     frame.style.display = "none";
@@ -150,7 +150,7 @@ function PrivateRoom({ link }: { link: string }) {
       </header>
       <main className="flex-1 py-8">
         <h1 className="text-[40px] leading-[1.15] font-bold tracking-tight">
-          Sala privada
+          Convite para uma sala
         </h1>
         <a
           href={href}
@@ -160,7 +160,8 @@ function PrivateRoom({ link }: { link: string }) {
         </a>
         <Install />
         <p className="mt-3 text-sm text-muted">
-          Depois de instalar, clique em Abrir no Peep
+          Depois de instalar e conectar com a chave do servidor, clique em Abrir
+          no Peep
         </p>
       </main>
     </div>
@@ -169,5 +170,5 @@ function PrivateRoom({ link }: { link: string }) {
 
 const link = roomLink(window.location.pathname);
 createRoot(document.getElementById("root")!).render(
-  link ? <PrivateRoom link={link} /> : <Landing />,
+  link ? <RoomInvite link={link} /> : <Landing />,
 );

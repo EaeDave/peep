@@ -1,0 +1,45 @@
+# Checagem da room-api (vet e testes) e do site (formato, lint, tipos, testes e build). Roda só
+# quando eles mudam, aqui e não na máquina de quem desenvolve.
+name: servidor-teste
+
+on:
+  pull_request:
+    paths: ['apps/api/**', 'apps/web/**', '.github/workflows/servidor-teste.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: servidor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api/go.mod
+          cache-dependency-path: apps/api/go.sum
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test ./...
+
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run fmt
+      - run: bun run lint
+      - run: bun run check
+      - run: bun test
+      - run: bun run build

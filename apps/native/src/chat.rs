@@ -253,7 +253,7 @@ fn text_block(message: &Message, link: Hsla) -> Div {
 }
 
 impl Chat {
-    /// A chave das requisições trocou: o link da sala privada mudou, e a chave de convidado junto.
+    /// A chave das requisições trocou: o link da sala privada mudou, e o passe junto.
     pub fn set_secret(&mut self, secret: String) {
         self.server = Arc::new(ChatServer {
             invite_secret: secret,
