@@ -44,7 +44,11 @@ func (s *Server) chatPost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// peep-music is reserved: only the Peep Music's notices (musicNotice) speak as it.
+	// peep-music and its name are reserved: only the Peep Music's notices (musicNotice) speak as it.
+	if name == token.MusicName {
+		writeErr(w, http.StatusBadRequest, "invalid name")
+		return
+	}
 	if b.Identity == "" || len(b.Identity) > 64 || !utf8.ValidString(b.Identity) || b.Identity == token.MusicIdentity {
 		writeErr(w, http.StatusBadRequest, "invalid identity")
 		return
@@ -63,10 +67,15 @@ func (s *Server) chatPost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, m)
 }
 
+// fromMusic: the request carries MUSIC_SECRET.
+func (s *Server) fromMusic(r *http.Request) bool {
+	return s.cfg.MusicSecret != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.cfg.MusicSecret)) == 1
+}
+
 // musicNotice stores and pushes a line of the Peep Music ("Tocando Lua, pedida por Davi").
 // Guarded by MUSIC_SECRET, which only the Peep Music service holds.
 func (s *Server) musicNotice(w http.ResponseWriter, r *http.Request) {
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.cfg.MusicSecret)) != 1 {
+	if !s.fromMusic(r) {
 		writeErr(w, http.StatusUnauthorized, "invalid music secret")
 		return
 	}

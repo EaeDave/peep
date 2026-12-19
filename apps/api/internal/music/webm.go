@@ -29,6 +29,9 @@ const (
 
 var errNotOpus = errors.New("not a WebM with Opus audio")
 
+// maxFrames is the most packets a song within the limits can have (2.5 ms each).
+const maxFrames = (maxDuration + tolerance) * 2 / 5
+
 // frame is one Opus packet, sent as is.
 type frame struct {
 	at   int64 // ms from the start
@@ -49,8 +52,9 @@ type parser struct {
 	frames  []frame
 }
 
+// newParser expects about size bytes; the buffer grows past 1 MB only as data arrives.
 func newParser(size int) *parser {
-	return &parser{buf: make([]byte, 0, size), scale: 1_000_000}
+	return &parser{buf: make([]byte, 0, min(size, 1<<20)), scale: 1_000_000}
 }
 
 // feed appends b and parses every element that is now complete.
@@ -159,8 +163,15 @@ func (p *parser) block(b []byte) error {
 	}
 	data := b[n+3:]
 	dur := opusDuration(data)
-	at := (p.cluster + int64(int16(binary.BigEndian.Uint16(b[n:])))) * p.scale / 1_000_000
-	if dur == 0 || at < 0 || (len(p.frames) > 0 && at < p.frames[len(p.frames)-1].at) {
+	// Bounded before scaling, so the product can't overflow: past the limits is refused anyway.
+	tc := p.cluster + int64(int16(binary.BigEndian.Uint16(b[n:])))
+	if dur == 0 || tc < 0 || tc > (maxDuration+tolerance)*1_000_000/p.scale || len(p.frames) >= maxFrames {
+		return errNotOpus
+	}
+	at := tc * p.scale / 1_000_000
+	// Each packet starts where the previous ends (2 ms of rounding allowed): a file can't
+	// pile packets on one instant and burst them out.
+	if k := len(p.frames); k > 0 && time.Duration(at-p.frames[k-1].at)*time.Millisecond < p.frames[k-1].dur-2*time.Millisecond {
 		return errNotOpus
 	}
 	p.frames = append(p.frames, frame{at: at, dur: dur, data: data})

@@ -43,6 +43,9 @@ func main() {
 		MusicURL:          os.Getenv("MUSIC_URL"),
 		MusicSecret:       os.Getenv("MUSIC_SECRET"),
 	}
+	if (cfg.MusicURL == "") != (cfg.MusicSecret == "") {
+		slog.Warn("MUSIC_URL and MUSIC_SECRET go together: set both for the Peep Music, or neither")
+	}
 	for _, o := range strings.Split(os.Getenv("CORS_ORIGINS"), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			cfg.AllowedOrigins = append(cfg.AllowedOrigins, o)

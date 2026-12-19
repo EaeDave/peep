@@ -1,15 +1,19 @@
 package music
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -237,6 +241,9 @@ func TestCacheEvictsLeastRecentlyPlayed(t *testing.T) {
 		t.Fatal("evicted file still on disk")
 	}
 	// A lower cap on the next start trims the cache too.
+	if err := c.save(); err != nil { // the sweep's job in the service
+		t.Fatal(err)
+	}
 	c, err = openCache(dir, 150)
 	if err != nil {
 		t.Fatal(err)
@@ -265,6 +272,12 @@ func TestPresence(t *testing.T) {
 	}
 	if c := e.put(gdn, "intruso-9", lua, bytes.NewReader(opusWebM(3000))); c != 403 {
 		t.Fatalf("upload from outside the room: %d", c)
+	}
+	if c := e.do("GET", "/music/rooms/"+gdn+"?identity=intruso-9", nil).Code; c != 403 {
+		t.Fatalf("state from outside the room: %d", c)
+	}
+	if c := e.do("GET", "/music/rooms/"+gdn+"?identity=bia-1", nil).Code; c != 200 {
+		t.Fatalf("state: %d", c)
 	}
 	if c, _ := e.play(gdn, "bia-1", lua, 0); c != 422 {
 		t.Fatalf("live stream: %d", c)
@@ -303,8 +316,8 @@ func TestUploadChecks(t *testing.T) {
 		t.Fatalf("second upload: %d", c)
 	}
 	// Played again: straight from the cache.
-	if _, need := e.play(gdn, "leo-3", lua, 3000); need {
-		t.Fatal("cached song asked again")
+	if c, need := e.play(gdn, "leo-3", lua, 3000); c != 200 || need {
+		t.Fatalf("cached song: %d need=%v", c, need)
 	}
 	// 10 uploads a minute per person (Bia already used 6).
 	for i := range 4 {
@@ -434,7 +447,9 @@ func TestPlayAloneAfterStop(t *testing.T) {
 	e := newEnv(t, t.TempDir())
 	e.lk.set(gdn, "bia-1", "leo-3")
 	e.cached(gdn, "bia-1", lua, 60000)
-	e.cmd(gdn, "seek", map[string]any{"identity": "bia-1", "positionMs": 30000})
+	if c := e.cmd(gdn, "seek", map[string]any{"identity": "bia-1", "positionMs": 30000}).Code; c != 204 {
+		t.Fatalf("seek: %d", c)
+	}
 	old := e.bot(gdn)
 	e.cmd(gdn, "stop", map[string]any{"identity": "bia-1"})
 	if c, need := e.play(gdn, "leo-3", "", 0); c != 200 || need {
@@ -478,5 +493,240 @@ func TestWaitingSongs(t *testing.T) {
 	}
 	if n := e.notices(); len(n) != 1 || n[0] != fmt.Sprintf("Não deu para baixar Song %s", lua) {
 		t.Fatalf("notices %q", n)
+	}
+}
+
+// Only a song a later one was played ahead of goes back to the top when it arrives;
+// the others keep the order they were asked in.
+func TestArrivalKeepsQueueOrder(t *testing.T) {
+	const jog, b1, b2, b3 = "AAA-AAA", "bbbbbbbbbb1", "bbbbbbbbbb2", "bbbbbbbbbb3"
+	e := newEnv(t, t.TempDir())
+	e.lk.set(gdn, "bia-1")
+	e.lk.set(jog, "leo-3")
+	e.cached(jog, "leo-3", evi, 3000)
+	e.cached(gdn, "bia-1", lua, 60000) // playing all along
+	order := func() (ids []string) {
+		for _, q := range e.room(gdn).Queue {
+			ids = append(ids, q.VideoID)
+		}
+		return ids
+	}
+	upload := func(id string) {
+		t.Helper()
+		if c := e.put(gdn, "bia-1", id, bytes.NewReader(opusWebM(3000))); c != 204 {
+			t.Fatalf("upload %s: %d", id, c)
+		}
+	}
+	e.play(gdn, "bia-1", evi, 3000) // in the cache
+	e.play(gdn, "bia-1", b1, 3000)  // to be sent
+	upload(b1)
+	if got := order(); !slices.Equal(got, []string{evi, b1}) {
+		t.Fatalf("an arriving song jumped the queue: %v", got)
+	}
+
+	for range 2 {
+		e.cmd(gdn, "remove", map[string]any{"identity": "bia-1", "index": 0})
+	}
+	e.play(gdn, "bia-1", b2, 3000)
+	e.play(gdn, "bia-1", b3, 3000)
+	e.play(gdn, "bia-1", evi, 3000)
+	if c := e.cmd(gdn, "skip", map[string]any{"identity": "bia-1"}).Code; c != 204 {
+		t.Fatalf("skip: %d", c)
+	}
+	if cur := e.room(gdn).Current; cur == nil || cur.VideoID != evi {
+		t.Fatalf("skip played %+v, not the ready song", cur)
+	}
+	upload(b3) // both were passed over: the one that arrives goes first
+	if got := order(); !slices.Equal(got, []string{b3, b2}) {
+		t.Fatalf("late song not back on top: %v", got)
+	}
+}
+
+// A file can't pile packets on one instant (a burst and a memory blowup) or overflow the clock.
+func TestWebMRefusesPiledPackets(t *testing.T) {
+	head := webmWith("A_OPUS", "OpusHead\x01\x02", 0)
+	blk := func(rel int) []byte {
+		return ebml(idSimpleBlock, []byte{0x81, byte(rel >> 8), byte(rel), 0x80, 0xF8, 0xFF, 0xFE})
+	}
+	cluster := func(tc uint64, blocks ...[]byte) []byte {
+		return ebml(idCluster, append([][]byte{ebml(idTimecode, num(tc))}, blocks...)...)
+	}
+	parse := func(body []byte) (*parser, error) {
+		p := newParser(0)
+		return p, p.feed(append(slices.Clone(head), body...))
+	}
+	for name, c := range map[string]struct {
+		body []byte
+		ok   bool
+	}{
+		"back to back":       {cluster(0, blk(0), blk(20), blk(39)), true},
+		"one instant":        {cluster(0, blk(0), blk(0)), false},
+		"overlapping":        {cluster(0, blk(0), blk(10)), false},
+		"far past the limit": {cluster(1<<62, blk(0)), false},
+	} {
+		if _, err := parse(c.body); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	p, err := parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.frames = make([]frame, maxFrames) // a whole song of 2.5 ms packets
+	if err := p.feed(cluster(1000, blk(0))); err == nil {
+		t.Fatal("a packet past the most a song can have was accepted")
+	}
+}
+
+// An upload that stalls is cut at the deadline, freeing the song; the declared size is
+// not allocated before the data comes.
+func TestUploadDeadline(t *testing.T) {
+	old := uploadTime
+	uploadTime = time.Second
+	t.Cleanup(func() { uploadTime = old })
+	e := newEnv(t, t.TempDir())
+	e.lk.set(gdn, "bia-1")
+	if _, need := e.play(gdn, "bia-1", lua, 3000); !need {
+		t.Fatal("not asked to upload")
+	}
+	srv := httptest.NewServer(e.h)
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	file := opusWebM(3000)
+	fmt.Fprintf(conn, "PUT /music/files/%s?room=%s&identity=bia-1 HTTP/1.1\r\nHost: peep\r\nAuthorization: Bearer inv\r\nContent-Length: %d\r\n\r\n", lua, gdn, maxFile)
+	conn.Write(file[:len(file)/2])
+	waitFor(t, "upload begun", func() bool {
+		e.s.mu.Lock()
+		a := e.s.incoming[lua]
+		e.s.mu.Unlock()
+		if a == nil || a.count() == 0 {
+			return false
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if cap(a.p.buf) > 1<<20 {
+			t.Fatalf("allocated %d bytes up front", cap(a.p.buf))
+		}
+		return true
+	})
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || res.StatusCode != http.StatusRequestTimeout {
+		t.Fatalf("stalled upload: %v %v", res, err)
+	}
+	e.s.mu.Lock()
+	busy := e.s.incoming[lua] != nil
+	e.s.mu.Unlock()
+	if busy {
+		t.Fatal("the song is still held by the stalled upload")
+	}
+}
+
+// Caps: 20 /play a minute per person, 50 songs per queue, 2 uploads at once per person;
+// a search is learned only once its file checks out.
+func TestCaps(t *testing.T) {
+	const b1, b2 = "bbbbbbbbbb1", "bbbbbbbbbb2"
+	e := newEnv(t, t.TempDir())
+	e.lk.set(gdn, "bia-1", "leo-3", "ana-5")
+	n := 0
+	ask := func(who string, times int, want int) {
+		t.Helper()
+		for range times {
+			if c, _ := e.play(gdn, who, fmt.Sprintf("song%07d", n), 3000); c != want {
+				t.Fatalf("%s play %d: %d, want %d", who, n, c, want)
+			}
+			n++
+		}
+	}
+	ask("bia-1", playsPerMinute, 200)
+	ask("bia-1", 1, http.StatusTooManyRequests)
+	ask("leo-3", playsPerMinute, 200)
+	ask("ana-5", maxQueue-2*playsPerMinute, 200)
+	ask("ana-5", 1, http.StatusConflict)
+	if q := e.room(gdn).Queue; len(q) != maxQueue {
+		t.Fatalf("queue of %d", len(q))
+	}
+
+	e2 := newEnv(t, t.TempDir())
+	e2.lk.set(gdn, "bia-1")
+	e2.cmd(gdn, "play", map[string]any{"identity": "bia-1", "videoId": lua, "title": "Lua", "durationMs": 3000, "query": "Lua"})
+	chosen := func() []string {
+		e2.s.mu.Lock()
+		defer e2.s.mu.Unlock()
+		return e2.s.ranked("lua")
+	}
+	if got := chosen(); len(got) != 0 {
+		t.Fatalf("search learned before its file: %v", got)
+	}
+	if c := e2.put(gdn, "bia-1", lua, bytes.NewReader(opusWebM(3000))); c != 204 {
+		t.Fatalf("upload: %d", c)
+	}
+	if got := chosen(); !slices.Equal(got, []string{lua}) {
+		t.Fatalf("search not learned: %v", got)
+	}
+
+	for _, id := range []string{evi, b1, b2} {
+		e2.play(gdn, "bia-1", id, 3000)
+	}
+	done := make(chan int, 2)
+	var pipes []*io.PipeWriter
+	for _, id := range []string{evi, b1} {
+		pr, pw := io.Pipe()
+		pipes = append(pipes, pw)
+		go func() { done <- e2.put(gdn, "bia-1", id, pr) }()
+		pw.Write(opusWebM(3000)[:100]) // returns once the upload is reading
+	}
+	if c := e2.put(gdn, "bia-1", b2, bytes.NewReader(opusWebM(3000))); c != http.StatusTooManyRequests {
+		t.Fatalf("third upload at once: %d", c)
+	}
+	for _, pw := range pipes {
+		pw.CloseWithError(errors.New("connection cut"))
+	}
+	for range pipes {
+		if c := <-done; c != http.StatusRequestTimeout {
+			t.Fatalf("cut upload: %d", c)
+		}
+	}
+}
+
+// A queued song that leaves the cache waits for a new upload instead of failing, and
+// "baixar de novo" asks whoever pressed it for the file.
+func TestSongLeavingTheCacheIsAskedAgain(t *testing.T) {
+	e := newEnv(t, t.TempDir())
+	e.lk.set(gdn, "bia-1", "leo-3")
+	e.cached(gdn, "bia-1", lua, 60000)
+	e.cached(gdn, "bia-1", evi, 3000) // queued behind it, ready
+	ctx := context.Background()
+	e.s.sweep(ctx, time.Now())
+	e.s.mu.Lock()
+	e.s.cache.remove(evi) // evicted while queued
+	e.s.mu.Unlock()
+	later := time.Now().Add(waitLimit + time.Second)
+	e.s.sweep(ctx, later)
+	if q := e.room(gdn).Queue; len(q) != 1 || q[0].VideoID != evi || !q[0].Added.Equal(later) {
+		t.Fatalf("queue after the eviction: %+v", q)
+	}
+	if c, need := e.play(gdn, "leo-3", evi, 3000); c != 200 || !need {
+		t.Fatalf("next request of it: %d need=%v", c, need)
+	}
+	if c := e.put(gdn, "leo-3", evi, bytes.NewReader(opusWebM(3000))); c != 204 {
+		t.Fatalf("upload again: %d", c)
+	}
+
+	w := e.cmd(gdn, "redownload", map[string]any{"identity": "bia-1", "videoId": evi})
+	var res struct{ Need bool }
+	json.Unmarshal(w.Body.Bytes(), &res)
+	e.s.mu.Lock()
+	still := e.s.cache.has(evi)
+	e.s.mu.Unlock()
+	if w.Code != 200 || !res.Need || still {
+		t.Fatalf("redownload: %d %s cached=%v", w.Code, w.Body, still)
+	}
+	if c := e.cmd(gdn, "redownload", map[string]any{"identity": "bia-1", "videoId": "zzzzzzzzzzz"}).Code; c != 404 {
+		t.Fatalf("redownload of a song not in the room: %d", c)
 	}
 }

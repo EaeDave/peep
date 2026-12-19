@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/livekit/protocol/livekit"
+	"github.com/twitchtv/twirp"
 
 	"peep/api/internal/chat"
 	"peep/api/internal/rooms"
@@ -253,11 +254,18 @@ func (s *Server) getRoom(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	res, err := s.lk.ListRooms(ctx, &livekit.ListRoomsRequest{Names: []string{code}})
-	if err != nil {
-		slog.Warn("livekit list rooms", "err", err)
-	} else if len(res.Rooms) > 0 {
-		n = int(res.Rooms[0].NumParticipants)
+	res, err := s.lk.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: code})
+	var te twirp.Error
+	if errors.As(err, &te) && te.Code() == twirp.NotFound {
+		// not live: nobody in it
+	} else if err != nil {
+		slog.Warn("livekit list participants", "err", err)
+	} else {
+		for _, p := range res.Participants {
+			if p.Identity != token.MusicIdentity { // the bot is not a person
+				n++
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"exists": true, "participants": n})
 }
@@ -368,8 +376,8 @@ func (s *Server) rateLimit(h http.Handler) http.Handler {
 		p, now := r.URL.Path, time.Now()
 		var l *limiter
 		switch {
-		// /internal: the Peep Music's lines all come from one address, and need its secret.
-		case p == "/healthz" || p == "/webhooks/livekit" || strings.HasPrefix(p, "/files/") || strings.HasPrefix(p, "/internal/"):
+		// /internal: the Peep Music's lines all come from one address; only with its secret.
+		case p == "/healthz" || p == "/webhooks/livekit" || strings.HasPrefix(p, "/files/") || strings.HasPrefix(p, "/internal/") && s.fromMusic(r):
 		case r.Method == http.MethodGet && p == "/rooms":
 			l = s.chatRL // clients poll the list every 5 s; that must not eat the join/create budget
 		case strings.HasSuffix(p, "/messages") || strings.HasSuffix(p, "/files"):

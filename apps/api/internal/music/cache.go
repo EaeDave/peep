@@ -2,6 +2,7 @@ package music
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +18,7 @@ type audio struct {
 	p    *parser
 	done bool
 	err  error
+	by   string // identity uploading it
 }
 
 func (a *audio) feed(b []byte) error {
@@ -73,12 +75,13 @@ type Meta struct {
 
 // cache keeps the WebM files as they were uploaded, keyed by YouTube video id, under
 // a size cap: the song played longest ago goes first. Not safe for concurrent use
-// (the Service's lock guards it).
+// (the Service's lock guards it). index.json is written by the sweep when dirty.
 type cache struct {
 	dir     string
 	max     int64
 	size    int64
 	entries map[string]*Meta
+	dirty   bool
 }
 
 func openCache(dir string, max int64) (*cache, error) {
@@ -87,7 +90,11 @@ func openCache(dir string, max int64) (*cache, error) {
 	}
 	c := &cache{dir: dir, max: max, entries: map[string]*Meta{}}
 	if b, err := os.ReadFile(c.index()); err == nil {
-		json.Unmarshal(b, &c.entries)
+		if err := json.Unmarshal(b, &c.entries); err != nil {
+			// The files can't be told apart without it: they go, as orphans.
+			slog.Error("music: cache index unreadable, emptying the cache", "err", err)
+			c.entries = map[string]*Meta{}
+		}
 	}
 	for id, m := range c.entries {
 		if st, err := os.Stat(c.path(id)); err != nil || !validID(id) {
@@ -121,27 +128,30 @@ func (c *cache) put(id string, m Meta, now time.Time) {
 	m.Played = now
 	c.entries[id] = &m
 	c.size += m.Size
+	c.dirty = true
 	c.evict(id)
-	c.save()
 }
 
 func (c *cache) touch(id string, now time.Time) {
 	if m := c.entries[id]; m != nil {
 		m.Played = now
-		c.save()
+		c.dirty = true
 	}
 }
 
 func (c *cache) remove(id string) {
 	if m := c.entries[id]; m != nil {
-		os.Remove(c.path(id))
+		if err := os.Remove(c.path(id)); err != nil && !os.IsNotExist(err) {
+			slog.Error("music: cache remove", "video", id, "err", err) // the next start deletes it as an orphan
+		}
 		c.size -= m.Size
 		delete(c.entries, id)
-		c.save()
+		c.dirty = true
 	}
 }
 
-// evict drops the least recently played songs until the cache fits, never keep.
+// evict drops the least recently played songs until the cache fits; keep goes last
+// (only when it alone is bigger than the cap).
 func (c *cache) evict(keep string) {
 	for c.size > c.max {
 		old := ""
@@ -151,6 +161,9 @@ func (c *cache) evict(keep string) {
 			}
 		}
 		if old == "" {
+			old = keep
+		}
+		if !c.has(old) {
 			return
 		}
 		c.remove(old)
@@ -162,10 +175,22 @@ func (c *cache) save() error {
 	return writeFile(c.index(), b)
 }
 
-// writeFile replaces path atomically, so a crash never leaves half a file.
+// writeFile replaces path atomically, synced first, so neither a crash nor a power
+// loss leaves half a file.
 func writeFile(path string, b []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

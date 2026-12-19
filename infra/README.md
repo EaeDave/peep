@@ -135,7 +135,7 @@ Recurso no Coolify (não é criado sozinho):
 - **Watch paths:** `infra/music/**`, `apps/api/cmd/music/**`,
   `apps/api/internal/music/**`. Assim ele só reinicia quando o código dele muda.
   Mudança em código que ele também usa (`apps/api/internal/token`,
-  `apps/api/internal/rooms`, `apps/api/go.mod`, `apps/api/Dockerfile`) não o
+  `apps/api/internal/rooms`, `apps/api/go.mod`, `apps/api/go.sum`, `apps/api/Dockerfile`) não o
   redeploya sozinha: faça um redeploy manual dele depois.
 - **Variáveis:** `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `INVITE_SECRET` (os
   mesmos da API), `MUSIC_SECRET` (novo, `openssl rand -base64 24`),

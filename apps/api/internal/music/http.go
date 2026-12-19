@@ -55,10 +55,14 @@ func (s *Service) search(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"cached": cached, "ranked": ranked})
 }
 
+// getState is the room's state for someone in it (?identity=).
 func (s *Service) getState(w http.ResponseWriter, r *http.Request) {
 	code, ok := rooms.Normalize(r.PathValue("code"))
 	if !ok {
 		writeErr(w, http.StatusNotFound, "room not found")
+		return
+	}
+	if _, ok := s.present(w, r, code, r.URL.Query().Get("identity")); !ok {
 		return
 	}
 	s.mu.Lock()
@@ -81,6 +85,25 @@ type command struct {
 	Query      string `json:"query"`
 	PositionMs int64  `json:"positionMs"`
 	Index      int    `json:"index"`
+}
+
+// present answers 502/403 unless identity is in the room; it gives the person's name.
+func (s *Service) present(w http.ResponseWriter, r *http.Request, code, identity string) (string, bool) {
+	members, err := s.members(r.Context(), code)
+	if err != nil {
+		slog.Warn("music: livekit list participants", "code", code, "err", err)
+		writeErr(w, http.StatusBadGateway, "livekit unavailable")
+		return "", false
+	}
+	name, here := members[identity]
+	if !here || identity == "" {
+		writeErr(w, http.StatusForbidden, "not in the room")
+		return "", false
+	}
+	if name == "" {
+		name = identity
+	}
+	return name, true
 }
 
 // command runs a room command from someone who is in the room right now.
@@ -107,30 +130,36 @@ func (s *Service) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	members, err := s.members(r.Context(), code)
-	if err != nil {
-		slog.Warn("music: livekit list participants", "code", code, "err", err)
-		writeErr(w, http.StatusBadGateway, "livekit unavailable")
+	name, ok := s.present(w, r, code, c.Identity)
+	if !ok {
 		return
-	}
-	name, here := members[c.Identity]
-	if !here {
-		writeErr(w, http.StatusForbidden, "not in the room")
-		return
-	}
-	if name == "" {
-		name = c.Identity
 	}
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rm := s.room(code)
+	rm := s.rooms[code]
+	if rm == nil {
+		// Only /play keeps a new room; like a room the bot left, it is forgotten if nothing plays.
+		rm = newRoom(code)
+		rm.left = now
+		if action == "play" {
+			s.rooms[code] = rm
+		}
+	}
 	switch action {
-	case "play":
+	case "play", "resume":
+		if action == "play" && !allow(s.plays, c.Identity, playsPerMinute, now) {
+			writeErr(w, http.StatusTooManyRequests, "too many requests")
+			return
+		}
 		need := false
-		if c.VideoID == "" {
+		if c.VideoID == "" || action == "resume" {
 			need = s.playAlone(rm, name, c.Identity, now)
 		} else {
+			if len(rm.Queue) >= maxQueue {
+				writeErr(w, http.StatusConflict, "queue full")
+				return
+			}
 			title := clean(c.Title, 200)
 			if title == "" {
 				title = c.VideoID
@@ -139,14 +168,17 @@ func (s *Service) command(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasPrefix(thumb, "https://") {
 				thumb = ""
 			}
-			s.choose(c.Query, c.VideoID)
-			need = s.enqueue(rm, &Track{VideoID: c.VideoID, Title: title, Channel: clean(c.Channel, 100), DurationMs: c.DurationMs,
-				Thumbnail: thumb, RequestedBy: name, Identity: c.Identity, Added: now}, now)
+			t := &Track{VideoID: c.VideoID, Title: title, Channel: clean(c.Channel, 100), DurationMs: c.DurationMs,
+				Thumbnail: thumb, RequestedBy: name, Identity: c.Identity, Added: now}
+			if s.cache.has(c.VideoID) {
+				s.choose(c.Query, c.VideoID)
+			} else {
+				t.query = c.Query // learned only once the file checks out
+			}
+			need = s.enqueue(rm, t, now)
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"need": need})
 		return
-	case "resume":
-		s.playAlone(rm, name, c.Identity, now)
 	case "pause":
 		if rm.Current != nil && !rm.Paused {
 			s.pause(rm, now)
@@ -174,12 +206,26 @@ func (s *Service) command(w http.ResponseWriter, r *http.Request) {
 		rm.Queue = append(rm.Queue[:c.Index], rm.Queue[c.Index+1:]...)
 		s.changed(rm)
 	case "redownload":
-		if !validID(c.VideoID) {
-			writeErr(w, http.StatusBadRequest, "invalid video id")
+		// The room's own song only; whoever asked sends it again, the queued copies wait for it.
+		if s.wanted(code, c.VideoID) == nil {
+			writeErr(w, http.StatusNotFound, "not in the room's queue")
 			return
 		}
-		s.cache.remove(c.VideoID)
-		delete(s.asked, c.VideoID)
+		id := c.VideoID
+		s.cache.remove(id)
+		need := s.incoming[id] == nil
+		if need {
+			s.asked[id] = now
+		}
+		for _, other := range s.rooms {
+			for _, t := range other.Queue {
+				if t.VideoID == id {
+					t.Added, t.ready = now, false
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"need": need})
+		return
 	default:
 		writeErr(w, http.StatusNotFound, "unknown command")
 		return
@@ -199,26 +245,19 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid video, room or identity")
 		return
 	}
-	now := time.Now()
+	// Charged after the presence check, so nobody can use up someone else's uploads.
+	name, ok := s.present(w, r, code, identity)
+	if !ok {
+		return
+	}
 	s.mu.Lock()
-	allowed := s.allowUpload(identity, now)
-	s.mu.Unlock()
-	if !allowed {
+	if !allow(s.uploads, identity, uploadsPerMinute, time.Now()) {
+		s.mu.Unlock()
 		writeErr(w, http.StatusTooManyRequests, "too many uploads")
 		return
 	}
-	members, err := s.members(r.Context(), code)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "livekit unavailable")
-		return
-	}
-	name, here := members[identity]
-	if !here {
-		writeErr(w, http.StatusForbidden, "not in the room")
-		return
-	}
-	s.mu.Lock()
 	t := s.wanted(code, id)
+	all, own := s.uploading(identity)
 	switch {
 	case t == nil:
 		s.mu.Unlock()
@@ -228,12 +267,16 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		writeErr(w, http.StatusConflict, "already here")
 		return
+	case all >= maxUploads || own >= uploadsEach:
+		s.mu.Unlock()
+		writeErr(w, http.StatusTooManyRequests, "too many uploads at once")
+		return
 	}
 	size := 0
 	if r.ContentLength > 0 && r.ContentLength <= maxFile {
 		size = int(r.ContentLength)
 	}
-	a := &audio{p: newParser(size)}
+	a := &audio{p: newParser(size), by: identity}
 	s.incoming[id] = a
 	meta := Meta{Title: t.Title, Channel: t.Channel, DurationMs: t.DurationMs, Thumbnail: t.Thumbnail, Uploader: name}
 	s.mu.Unlock()
@@ -241,20 +284,27 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 	if err := s.receive(w, r, id, a, t.DurationMs); err != nil {
 		slog.Info("music: upload refused", "video", id, "err", err)
 		s.reject(id, a, err, time.Now())
-		writeErr(w, http.StatusBadRequest, "not the video's WebM Opus audio")
+		var tooBig *http.MaxBytesError
+		if errors.Is(err, errNotOpus) || errors.Is(err, errDuration) || errors.As(err, &tooBig) {
+			writeErr(w, http.StatusBadRequest, "not the video's WebM Opus audio")
+		} else {
+			// Cut, stalled or too slow: the file may be fine, send it again.
+			writeErr(w, http.StatusRequestTimeout, "upload interrupted")
+		}
 		return
 	}
 	a.mu.Lock()
 	data := a.p.buf
 	a.mu.Unlock()
 	path := s.cache.path(id)
-	err = writeFile(path, data)
+	err := writeFile(path, data)
 	s.mu.Lock()
 	delete(s.incoming, id)
 	delete(s.asked, id)
 	if err == nil {
 		meta.Size = int64(len(data))
 		s.cache.put(id, meta, time.Now())
+		s.chosen(id)
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -266,14 +316,28 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// uploadTime is the most one upload may take; past it the song is free for another.
+var uploadTime = 3 * time.Minute
+
+var errSlow = errors.New("upload took too long")
+
 // receive parses the body as it comes, checking it is Opus and the length the video has.
 func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, a *audio, want int64) error {
 	body := http.MaxBytesReader(w, r.Body, maxFile)
 	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(uploadTime)
 	buf := make([]byte, 32<<10)
 	announced := false
 	for {
-		rc.SetReadDeadline(time.Now().Add(30 * time.Second)) // a stalled upload frees the song for another
+		if time.Now().After(deadline) {
+			return errSlow
+		}
+		// A stalled upload frees the song for another after 30 s, a slow one at the deadline.
+		until := time.Now().Add(30 * time.Second)
+		if until.After(deadline) {
+			until = deadline
+		}
+		rc.SetReadDeadline(until)
 		n, err := body.Read(buf)
 		if n > 0 {
 			if e := a.feed(buf[:n]); e != nil {

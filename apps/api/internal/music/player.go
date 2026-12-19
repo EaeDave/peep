@@ -28,6 +28,9 @@ func (s *Service) Run(ctx context.Context) {
 		s.sweep(ctx, time.Now())
 		select {
 		case <-ctx.Done():
+			s.mu.Lock()
+			s.closed = true // bots still connecting close themselves
+			s.mu.Unlock()
 			s.sweep(context.Background(), time.Now())
 			var bots []Bot
 			s.mu.Lock()
@@ -48,16 +51,21 @@ func (s *Service) Run(ctx context.Context) {
 
 // ensureBot connects the room's bot unless it is there or on its way.
 func (s *Service) ensureBot(rm *room) {
-	if rm.bot != nil || rm.connecting {
+	if rm.bot != nil || rm.connecting || s.closed {
 		return
 	}
 	rm.connecting = true
 	go func() {
 		var self Bot
+		dropped := false // gone before this goroutine recorded the bot
 		gone := func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if self != nil && rm.bot == self {
+			if self == nil {
+				dropped = true
+				return
+			}
+			if rm.bot == self {
 				rm.PosMs, rm.live = s.pos(rm, time.Now()), false
 				rm.bot, rm.reconnecting = nil, true // sweep connects again while people are in the room
 				rm.gen++
@@ -81,22 +89,24 @@ func (s *Service) ensureBot(rm *room) {
 			slog.Warn("music: bot connect", "code", rm.Code, "err", err)
 			return
 		}
-		if s.rooms[rm.Code] != rm || !rm.active() {
-			go b.Close()
+		if dropped || s.closed || s.rooms[rm.Code] != rm || !rm.active() {
+			go b.Close() // dropped: the sweep connects again while people are in the room
 			return
 		}
 		self = b
 		rm.bot, rm.reconnecting = b, false
+		// Channels of this bot alone: the previous bot's goroutines, still finishing, can't take its signals.
+		rm.wake, rm.notify = make(chan struct{}, 1), make(chan struct{}, 1)
 		rm.gen++
-		go s.player(rm, b)
-		go s.sender(rm, b)
+		go s.player(rm, b, rm.wake)
+		go s.sender(rm, b, rm.notify)
 		s.changed(rm)
 		slog.Info("music: bot joined", "code", rm.Code)
 	}()
 }
 
 // player sends the room's current song while b is the room's bot.
-func (s *Service) player(rm *room, b Bot) {
+func (s *Service) player(rm *room, b Bot, wake chan struct{}) {
 	for {
 		s.mu.Lock()
 		if rm.bot != b {
@@ -107,25 +117,25 @@ func (s *Service) player(rm *room, b Bot) {
 		play := rm.Current != nil && !rm.Paused && a != nil
 		s.mu.Unlock()
 		if !play {
-			s.sleep(rm, time.Second)
+			sleep(wake, time.Second)
 			continue
 		}
-		s.stream(rm, b, gen, a, start)
+		s.stream(rm, b, wake, gen, a, start)
 	}
 }
 
-func (s *Service) sleep(rm *room, d time.Duration) {
+func sleep(wake chan struct{}, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
-	case <-rm.wake:
+	case <-wake:
 	}
 }
 
 // stream sends a's packets from start (ms) at real-time pace, until the song ends or
 // gen changes (pause, seek, skip, leave). A song still uploading waits for its packets.
-func (s *Service) stream(rm *room, b Bot, gen int, a *audio, start int64) {
+func (s *Service) stream(rm *room, b Bot, wake chan struct{}, gen int, a *audio, start int64) {
 	i := a.index(start)
 	var t0 time.Time
 	base := int64(-1) // the packet time t0 stands for; -1: not flowing
@@ -142,7 +152,7 @@ func (s *Service) stream(rm *room, b Bot, gen int, a *audio, start int64) {
 					return
 				}
 			}
-			s.sleep(rm, 20*time.Millisecond)
+			sleep(wake, 20*time.Millisecond)
 			if !s.current(rm, gen) {
 				return
 			}
@@ -155,7 +165,7 @@ func (s *Service) stream(rm *room, b Bot, gen int, a *audio, start int64) {
 			}
 		}
 		if d := time.Until(t0.Add(time.Duration(f.at-base) * time.Millisecond)); d > 0 {
-			s.sleep(rm, d)
+			sleep(wake, d)
 		}
 		if !s.current(rm, gen) {
 			return
@@ -200,12 +210,12 @@ func (s *Service) ended(rm *room, gen int) {
 }
 
 // sender publishes the state on every change and every 5 s while b is the room's bot.
-func (s *Service) sender(rm *room, b Bot) {
+func (s *Service) sender(rm *room, b Bot, notify chan struct{}) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for {
 		select {
-		case <-rm.notify:
+		case <-notify:
 		case <-t.C:
 		}
 		s.mu.Lock()

@@ -34,6 +34,11 @@ const (
 	waitLimit        = 30 * time.Second
 	idleLimit        = 2 * time.Minute
 	uploadsPerMinute = 10
+	playsPerMinute   = 20 // per identity
+	maxQueue         = 50 // per room
+	maxUploads       = 8  // at once, every room together (each up to maxFile in memory)
+	uploadsEach      = 2  // at once, per identity
+	maxChoices       = 20000
 	forgetRoom       = 12 * time.Hour // a room the bot left is forgotten after this
 )
 
@@ -72,6 +77,10 @@ type Track struct {
 	RequestedBy string    `json:"requestedBy"`
 	Identity    string    `json:"identity"`
 	Added       time.Time `json:"added"`
+
+	delayed bool   // next() played a later song because this one was not here: it goes first when it arrives
+	ready   bool   // the sweep saw it ready; not ready again (evicted, redownload) restarts its wait
+	query   string // the search it came from, remembered once its file checks out
 }
 
 // room is one room's music. The exported fields are what survives a restart.
@@ -118,10 +127,12 @@ type Service struct {
 	incoming map[string]*audio // uploads in progress, by video id
 	asked    map[string]time.Time
 	uploads  map[string]*window // per identity
+	plays    map[string]*window // per identity
 	choices  map[string]map[string]int
 	notices  chan notice
 
 	choicesDirty, savedEmpty bool
+	closed                   bool // shutting down: no new bots
 }
 
 // New opens the cache under DataDir/music and takes back the rooms that were
@@ -133,15 +144,21 @@ func New(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{cfg: cfg, dir: dir, cache: c, rooms: map[string]*room{}, incoming: map[string]*audio{},
-		asked: map[string]time.Time{}, uploads: map[string]*window{}, choices: map[string]map[string]int{},
+		asked: map[string]time.Time{}, uploads: map[string]*window{}, plays: map[string]*window{}, choices: map[string]map[string]int{},
 		notices: make(chan notice, 256)}
 	if b, err := os.ReadFile(filepath.Join(dir, "choices.json")); err == nil {
-		json.Unmarshal(b, &s.choices)
+		if err := json.Unmarshal(b, &s.choices); err != nil {
+			slog.Error("music: choices.json unreadable, starting empty", "err", err)
+			s.choices = map[string]map[string]int{}
+		}
 	}
 	var saved []*room
 	if b, err := os.ReadFile(filepath.Join(dir, "state.json")); err == nil {
-		json.Unmarshal(b, &saved)
+		if err := json.Unmarshal(b, &saved); err != nil {
+			slog.Error("music: state.json unreadable, no room resumed", "err", err)
+		}
 	}
+	now := time.Now()
 	for _, rm := range saved {
 		code, ok := rooms.Normalize(rm.Code)
 		if !ok || !rm.active() {
@@ -154,6 +171,9 @@ func New(cfg Config) (*Service, error) {
 			if r.audio = s.load(r.Current.VideoID); r.audio == nil {
 				r.Queue, r.Current, r.PosMs = append([]*Track{r.Current}, r.Queue...), nil, 0
 			}
+		}
+		for _, t := range r.Queue {
+			t.Added = now // uploads cut by the restart get their 30 s again
 		}
 		s.rooms[code] = r
 	}
@@ -184,15 +204,6 @@ func (s *Service) load(id string) *audio {
 		return nil
 	}
 	return &audio{p: p, done: true}
-}
-
-func (s *Service) room(code string) *room {
-	rm := s.rooms[code]
-	if rm == nil {
-		rm = newRoom(code)
-		s.rooms[code] = rm
-	}
-	return rm
 }
 
 func (s *Service) notice(code, text string) {
@@ -252,6 +263,7 @@ func (s *Service) enqueue(rm *room, t *Track, now time.Time) bool {
 }
 
 // next starts the first song of the queue that can play; the waiting ones keep their place.
+// shortcut: load reads and parses the cached file under s.mu (up to 32 MB, once per song); move it out of the lock if songs start stalling other rooms.
 func (s *Service) next(rm *room, now time.Time) {
 	if rm.Current != nil {
 		rm.Last = rm.Current
@@ -263,6 +275,9 @@ func (s *Service) next(rm *room, now time.Time) {
 			continue
 		}
 		if a := s.load(t.VideoID); a != nil {
+			for _, late := range rm.Queue[:i] {
+				late.delayed = true
+			}
 			rm.Queue = slices.Delete(rm.Queue, i, i+1)
 			rm.Current, rm.audio = t, a
 			s.cache.touch(t.VideoID, now)
@@ -322,8 +337,9 @@ func (s *Service) playAlone(rm *room, name, identity string, now time.Time) bool
 			s.resume(rm)
 		}
 	case len(rm.Queue) == 0 && rm.Last != nil:
-		t := *rm.Last
-		t.RequestedBy, t.Identity, t.Added = name, identity, now
+		l := rm.Last
+		t := Track{VideoID: l.VideoID, Title: l.Title, Channel: l.Channel, DurationMs: l.DurationMs, Thumbnail: l.Thumbnail,
+			RequestedBy: name, Identity: identity, Added: now}
 		return s.enqueue(rm, &t, now)
 	}
 	return false
@@ -360,8 +376,8 @@ func (s *Service) failed(rm *room, id string) {
 	}
 }
 
-// arrived: an upload has its first packets. Rooms waiting for it play it next
-// (or now, when nothing plays).
+// arrived: an upload has its first packets. A song a later one was played ahead of
+// goes back to the top; the others keep their place. Nothing playing: it plays now.
 func (s *Service) arrived(id string, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -370,8 +386,8 @@ func (s *Service) arrived(id string, now time.Time) {
 		if i < 0 {
 			continue
 		}
-		if i > 0 {
-			t := rm.Queue[i]
+		if t := rm.Queue[i]; t.delayed {
+			t.delayed = false
 			rm.Queue = slices.Insert(slices.Delete(rm.Queue, i, i+1), 0, t)
 		}
 		if rm.Current == nil {
@@ -424,14 +440,41 @@ func (s *Service) wanted(code, id string) *Track {
 	return nil
 }
 
-func (s *Service) allowUpload(identity string, now time.Time) bool {
-	w := s.uploads[identity]
+// allow counts one more use of key in m and says whether it fits limit per minute.
+func allow(m map[string]*window, key string, limit int, now time.Time) bool {
+	w := m[key]
 	if w == nil || now.Sub(w.start) >= time.Minute {
 		w = &window{start: now}
-		s.uploads[identity] = w
+		m[key] = w
 	}
 	w.n++
-	return w.n <= uploadsPerMinute
+	return w.n <= limit
+}
+
+// uploading counts the uploads in progress, all and identity's.
+func (s *Service) uploading(identity string) (all, own int) {
+	for _, a := range s.incoming {
+		if a.by == identity {
+			own++
+		}
+	}
+	return len(s.incoming), own
+}
+
+// chosen records the searches of every request for id, now that its file checked out.
+func (s *Service) chosen(id string) {
+	rec := func(t *Track) {
+		if t != nil && t.VideoID == id && t.query != "" {
+			s.choose(t.query, id)
+			t.query = ""
+		}
+	}
+	for _, rm := range s.rooms {
+		rec(rm.Current)
+		for _, t := range rm.Queue {
+			rec(t)
+		}
+	}
 }
 
 func normQuery(q string) string {
@@ -448,8 +491,11 @@ func (s *Service) choose(query, id string) {
 	if q == "" {
 		return
 	}
-	// shortcut: every query ever chosen is kept; prune by age if choices.json grows past a few MB.
 	if s.choices[q] == nil {
+		// shortcut: past maxChoices searches new ones are not learned; prune by age if that starts to matter.
+		if len(s.choices) >= maxChoices {
+			return
+		}
 		s.choices[q] = map[string]int{}
 	}
 	s.choices[q][id]++
@@ -530,9 +576,17 @@ func (s *Service) sweep(ctx context.Context, now time.Time) {
 		n := len(rm.Queue)
 		rm.Queue = slices.DeleteFunc(rm.Queue, func(t *Track) bool {
 			if s.ready(t.VideoID) {
+				t.ready = true
+				return false
+			}
+			if t.ready {
+				t.ready, t.Added = false, now // left the cache while queued: the next /play of it gets need:true
 				return false
 			}
 			if _, here := ms[t.Identity]; ms != nil && !here {
+				if s.incoming[t.VideoID] == nil {
+					delete(s.asked, t.VideoID) // nobody is sending it: the next request asks again
+				}
 				return true // the requester left before sending: dropped quietly
 			}
 			if now.Sub(t.Added) > waitLimit {
@@ -559,9 +613,16 @@ func (s *Service) sweep(ctx context.Context, now time.Time) {
 			s.ensureBot(rm)
 		}
 	}
-	for id, w := range s.uploads {
-		if now.Sub(w.start) >= time.Minute {
-			delete(s.uploads, id)
+	for _, m := range []map[string]*window{s.uploads, s.plays} {
+		for id, w := range m {
+			if now.Sub(w.start) >= time.Minute {
+				delete(m, id)
+			}
+		}
+	}
+	for id, at := range s.asked {
+		if now.Sub(at) > waitLimit {
+			delete(s.asked, id) // past the wait it counts as not asked anyway
 		}
 	}
 	var saved []room
@@ -572,25 +633,44 @@ func (s *Service) sweep(ctx context.Context, now time.Time) {
 			saved = append(saved, cp)
 		}
 	}
-	var states, choices []byte
-	if len(saved) > 0 || !s.savedEmpty {
+	var states, choices, index []byte
+	empty := len(saved) == 0
+	if !empty || !s.savedEmpty {
 		states, _ = json.Marshal(saved)
-		s.savedEmpty = len(saved) == 0
 	}
 	if s.choicesDirty {
 		choices, _ = json.Marshal(s.choices)
 		s.choicesDirty = false
 	}
+	if s.cache.dirty {
+		index, _ = json.Marshal(s.cache.entries)
+		s.cache.dirty = false
+	}
 	s.mu.Unlock()
 
 	if states != nil {
-		if err := writeFile(filepath.Join(s.dir, "state.json"), states); err != nil {
+		err := writeFile(filepath.Join(s.dir, "state.json"), states)
+		if err != nil {
 			slog.Error("music: save state", "err", err)
 		}
+		s.mu.Lock()
+		s.savedEmpty = empty && err == nil // a failed write is retried next second
+		s.mu.Unlock()
 	}
 	if choices != nil {
 		if err := writeFile(filepath.Join(s.dir, "choices.json"), choices); err != nil {
 			slog.Error("music: save choices", "err", err)
+			s.mu.Lock()
+			s.choicesDirty = true
+			s.mu.Unlock()
+		}
+	}
+	if index != nil {
+		if err := writeFile(s.cache.index(), index); err != nil {
+			slog.Error("music: save cache index", "err", err)
+			s.mu.Lock()
+			s.cache.dirty = true
+			s.mu.Unlock()
 		}
 	}
 }

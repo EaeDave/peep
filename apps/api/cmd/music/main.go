@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -34,7 +33,8 @@ func main() {
 	gb := 10.0
 	if v := os.Getenv("MUSIC_CACHE_GB"); v != "" {
 		var err error
-		if gb, err = strconv.ParseFloat(v, 64); err != nil || gb <= 0 {
+		// The negated range also refuses NaN and Inf.
+		if gb, err = strconv.ParseFloat(v, 64); err != nil || !(gb > 0 && gb <= 1<<20) {
 			slog.Error("MUSIC_CACHE_GB must be a positive number", "value", v)
 			os.Exit(1)
 		}
@@ -62,25 +62,31 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	sig, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	run, endRun := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		svc.Run(ctx)
+		svc.Run(run)
 		close(done)
 	}()
 
 	hs := &http.Server{Addr: ":" + port, Handler: svc.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		hs.Shutdown(sctx)
-	}()
+	served := make(chan error, 1)
+	go func() { served <- hs.ListenAndServe() }()
 	slog.Info("listening", "port", port, "cacheGB", gb)
-	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	code := 0
+	select {
+	case <-sig.Done():
+		// Requests first: none may change a room after the final save.
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		hs.Shutdown(sctx)
+		cancel()
+	case err := <-served:
 		slog.Error("server", "err", err)
-		os.Exit(1)
+		code = 1
 	}
+	endRun()
 	<-done // the state is saved and the bots are out
+	os.Exit(code)
 }
