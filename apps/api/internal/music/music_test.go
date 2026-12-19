@@ -337,16 +337,12 @@ func TestDedupeAndTwoRooms(t *testing.T) {
 	done := make(chan int)
 	go func() { done <- e.put(gdn, "bia-1", lua, pr) }()
 	pw.Write(file[:len(file)/2])
-	waitFor(t, "first packets", func() bool {
-		e.s.mu.Lock()
-		defer e.s.mu.Unlock()
-		return e.s.ready(lua)
+	waitFor(t, "room A playing the arriving song", func() bool {
+		cur := e.room(gdn).Current
+		return cur != nil && cur.VideoID == lua
 	})
 	if c := e.put(jog, "leo-3", lua, bytes.NewReader(file)); c != 409 {
 		t.Fatalf("upload during another: %d", c)
-	}
-	if cur := e.room(gdn).Current; cur == nil || cur.VideoID != lua {
-		t.Fatalf("room A not playing the arriving song: %+v", cur)
 	}
 	if cur, q := e.room(jog).Current, e.room(jog).Queue; cur == nil || cur.VideoID != evi || len(q) != 1 || q[0].VideoID != lua {
 		t.Fatalf("room B: %+v %+v", cur, q)

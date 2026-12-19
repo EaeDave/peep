@@ -294,7 +294,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, a *
 			return err
 		}
 	}
-	if got := a.received(); got < want-tolerance {
+	if got := a.received(); a.count() == 0 || got < want-tolerance {
 		return errDuration
 	}
 	a.mu.Lock()
