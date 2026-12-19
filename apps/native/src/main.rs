@@ -158,6 +158,7 @@ fn main() {
                 KeyBinding::new("ctrl-q", Quit, None),
                 KeyBinding::new("ctrl-shift-s", app::ToggleScreen, Some("Sala && !Input")),
                 KeyBinding::new("ctrl-shift-c", app::ToggleCamera, Some("Sala && !Input")),
+                KeyBinding::new("c", app::ToggleCameras, Some("Sala && !Input")),
                 KeyBinding::new("escape", app::CloseSettings, Some(app::SETTINGS_CONTEXT)),
             ]);
             cx.on_action(|_: &Quit, cx| quit(cx));

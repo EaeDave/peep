@@ -6,6 +6,10 @@
 //! No meio, o Caio entra pelo SDK direto transmitindo uma tela com som e uma câmera, e a Bia
 //! confere que só baixa o que assiste, na camada que pede.
 //!
+//! Com a tela da Ana em 1080p a 60 fps no palco, a coluna de câmeras da tela cheia (PEEP-40):
+//! desligada não assina câmera nenhuma; com quatro câmeras, assina três na camada de baixo, e a
+//! tela segue nos mesmos fps.
+//!
 //! Depois, a sala privada: fora da lista, a Bia entra só com o link (sem a chave), ouve a Ana e
 //! fala no chat com a chave de convidado; trocar o link derruba o antigo e quem está dentro fica.
 //!
@@ -25,15 +29,20 @@ mod api;
 // Sem `allow`: este teste usa o motor inteiro, então código morto nele aparece aqui.
 #[path = "../room.rs"]
 mod room;
+// A mesma escolha de câmeras da janela.
+#[path = "../app/column.rs"]
+mod column;
 
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use livekit::options::{TrackPublishOptions, VideoEncoding};
 use livekit::prelude::{
-    LocalAudioTrack, LocalTrack, LocalVideoTrack, Room, RoomOptions, TrackSource,
+    LocalAudioTrack, LocalTrack, LocalVideoTrack, Room, RoomEvent, RoomOptions, TrackSource,
 };
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -370,32 +379,7 @@ async fn broadcast(code: &str) -> Result<Broadcast> {
         local
             .publish_track(LocalTrack::Video(track), options)
             .await?;
-        feeds.push(api::RUNTIME.spawn(async move {
-            let mut beat = tokio::time::interval(Duration::from_micros(33_333));
-            let mut n = 0u64;
-            loop {
-                beat.tick().await;
-                n += 1;
-                // Faixas que andam: imagem parada o codificador quase não manda.
-                let mut buffer = I420Buffer::new(1280, 720);
-                let (stride, _, _) = buffer.strides();
-                let (y, u, v) = buffer.data_mut();
-                let ramp: Vec<u8> = (0..1280 + 720)
-                    .map(|x| (x / 4 + n as usize * 3) as u8 | 0x40)
-                    .collect();
-                for (row, line) in y.chunks_mut(stride as usize).enumerate() {
-                    line[..1280].copy_from_slice(&ramp[row..row + 1280]);
-                }
-                u.fill(tint.0);
-                v.fill(tint.1);
-                video.capture_frame(&VideoFrame {
-                    rotation: VideoRotation::VideoRotation0,
-                    timestamp_us: n as i64 * 33_333,
-                    frame_metadata: None,
-                    buffer,
-                });
-            }
-        }));
+        feeds.push(pump(video, tint));
     }
     let sound = NativeAudioSource::new(AudioSourceOptions::default(), RATE as u32, 1, 0);
     let track =
@@ -429,6 +413,177 @@ async fn broadcast(code: &str) -> Result<Broadcast> {
         }
     }));
     Ok(Broadcast { room, feeds })
+}
+
+/// Quadros de 1280x720 a 30 fps em `video`: faixas que andam, porque imagem parada o codificador
+/// quase não manda.
+fn pump(video: NativeVideoSource, tint: (u8, u8)) -> JoinHandle<()> {
+    api::RUNTIME.spawn(async move {
+        let mut beat = tokio::time::interval(Duration::from_micros(33_333));
+        let mut n = 0u64;
+        loop {
+            beat.tick().await;
+            n += 1;
+            let mut buffer = I420Buffer::new(1280, 720);
+            let (stride, _, _) = buffer.strides();
+            let (y, u, v) = buffer.data_mut();
+            let ramp: Vec<u8> = (0..1280 + 720)
+                .map(|x| (x / 4 + n as usize * 3) as u8 | 0x40)
+                .collect();
+            for (row, line) in y.chunks_mut(stride as usize).enumerate() {
+                line[..1280].copy_from_slice(&ramp[row..row + 1280]);
+            }
+            u.fill(tint.0);
+            v.fill(tint.1);
+            video.capture_frame(&VideoFrame {
+                rotation: VideoRotation::VideoRotation0,
+                timestamp_us: n as i64 * 33_333,
+                frame_metadata: None,
+                buffer,
+            });
+        }
+    })
+}
+
+/// Alguém de fora só com a câmera ligada (720p com simulcast). `subscribed` acende quando o
+/// servidor avisa que alguém assinou a câmera: a prova de que a assinatura chegou lá.
+struct Lens {
+    room: Room,
+    subscribed: Arc<AtomicBool>,
+    feeds: [JoinHandle<()>; 2],
+}
+
+async fn lens(code: &str, name: &str) -> Result<Lens> {
+    let join = join(code, name).await?;
+    // Sem assinar as outras câmeras: o aviso de assinatura é só o da Bia.
+    let mut options = RoomOptions::default();
+    options.auto_subscribe = false;
+    let (room, mut events) = Room::connect(&join.url, &join.token, options).await?;
+    let video = NativeVideoSource::new(
+        VideoResolution {
+            width: 1280,
+            height: 720,
+        },
+        false,
+    );
+    let track =
+        LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(video.clone()));
+    let options = TrackPublishOptions {
+        source: TrackSource::Camera,
+        simulcast: true,
+        ..Default::default()
+    };
+    room.local_participant()
+        .publish_track(LocalTrack::Video(track), options)
+        .await?;
+    let subscribed = Arc::new(AtomicBool::new(false));
+    let told = subscribed.clone();
+    let listen = api::RUNTIME.spawn(async move {
+        while let Some(event) = events.recv().await {
+            if matches!(event, RoomEvent::LocalTrackSubscribed { .. }) {
+                told.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    Ok(Lens {
+        room,
+        subscribed,
+        feeds: [pump(video, (160, 110)), listen],
+    })
+}
+
+/// Quais câmeras alguém assinou até agora.
+fn subscribed(lenses: &[Lens]) -> Vec<bool> {
+    lenses
+        .iter()
+        .map(|lens| lens.subscribed.load(Ordering::Relaxed))
+        .collect()
+}
+
+/// A coluna de câmeras da tela cheia, com a Bia assistindo `screen` em 1080p a 60 fps: quatro
+/// pessoas ligam a câmera; desligada, a coluna não assina nenhuma; ligada, assina as três que a
+/// janela escolhe na camada de baixo, e a quarta não.
+async fn column(
+    checks: &mut Checks,
+    code: &str,
+    bia: &Session,
+    state: &mut watch::Receiver<Snapshot>,
+    screen: &Watch,
+) -> Result<()> {
+    let names = ["Cam1", "Cam2", "Cam3", "Cam4"];
+    let mut lenses = Vec::new();
+    for name in names {
+        lenses.push(lens(code, name).await?);
+    }
+    let seen = until(state, |s| {
+        names
+            .iter()
+            .all(|name| named(s, name).is_some_and(|cam| cam.camera))
+    })
+    .await;
+    checks.check("Bia vê quatro câmeras ligadas", seen, names.join(", "));
+    let ids: Vec<String> = names
+        .iter()
+        .filter_map(|name| named(&state.borrow(), name).map(|cam| cam.identity.clone()))
+        .collect();
+    let cameras: Vec<&str> = ids.iter().map(String::as_str).collect();
+
+    // A janela em tela cheia com a coluna desligada não assiste câmera nenhuma.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let without = rate(screen).await;
+    let none = subscribed(&lenses);
+    checks.check(
+        "tela cheia com a coluna desligada: nenhuma câmera assinada",
+        none.iter().all(|on| !on),
+        format!("assinadas {none:?}"),
+    );
+
+    let chosen = column::slots(&[], &cameras, &HashMap::new());
+    let width = column::width(1920.);
+    let tile = (width as u32, (width * 9. / 16.) as u32);
+    let watches: Vec<Watch> = chosen
+        .iter()
+        .map(|identity| {
+            let watch = bia.watch(identity, Feed::Camera);
+            watch.set_size(tile.0, tile.1);
+            watch
+        })
+        .collect();
+    let mut sizes = Vec::new();
+    for watch in &watches {
+        sizes.push(frame(watch, |width, _| width <= 320).await);
+    }
+    let wanted: Vec<bool> = ids.iter().map(|id| chosen.contains(id)).collect();
+    let reached = tokio::time::timeout(LIMIT, async {
+        while subscribed(&lenses) != wanted {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_ok();
+    let with = rate(screen).await;
+    checks.check(
+        "com quatro câmeras, a coluna assina três na camada de baixo",
+        reached && chosen.len() == 3 && sizes.iter().all(Option::is_some),
+        format!(
+            "bloco {tile:?}, quadros {sizes:?}, assinadas {:?}",
+            subscribed(&lenses)
+        ),
+    );
+    checks.check(
+        "a tela em 1080p a 60 fps segue igual com três câmeras na coluna",
+        with >= 45.0 && with >= without - 5.0,
+        format!("{with:.1} fps com a coluna, {without:.1} fps sem"),
+    );
+
+    drop(watches);
+    for lens in lenses {
+        lens.feeds.iter().for_each(JoinHandle::abort);
+        lens.room.close().await?;
+    }
+    let left = until(state, |s| names.iter().all(|name| named(s, name).is_none())).await;
+    checks.check("as câmeras saem", left, "fora da lista");
+    Ok(())
 }
 
 /// O próximo quadro de `watch` que passa em `test`.
@@ -820,6 +975,7 @@ async fn share(
         format!("{with:.1} fps (sem a prévia {fps:.1}), prévia {shown:.1} fps"),
     );
     drop(mirror);
+    column(checks, code, bia, state, &screen).await?;
 
     ana.repick();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1542,8 +1698,9 @@ async fn alone(checks: &mut Checks) -> Result<()> {
 
 /// `peep-eco gente CÓDIGO Nome...`: põe estas pessoas na sala com um tom no lugar do microfone,
 /// falando e calando em turnos, para conferir a janela. Cada uma assiste a tela de quem estiver
-/// transmitindo; digitar o nome dela (uma linha) desliga ou religa o assistir, e `tela Nome`
-/// liga ou desliga a transmissão da tela de teste dela (com a miniatura). Sai com Ctrl+C.
+/// transmitindo; digitar o nome dela (uma linha) desliga ou religa o assistir, `tela Nome`
+/// liga ou desliga a transmissão da tela de teste dela (com a miniatura) e `camera Nome`, a
+/// câmera de teste. Sai com Ctrl+C.
 async fn people(code: &str, names: &[String]) -> Result<()> {
     let mut sessions = Vec::new();
     for (turn, name) in names.iter().enumerate() {
@@ -1577,6 +1734,15 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
         tokio::select! {
             _ = beat.tick() => {}
             Some(line) = typed.recv() => {
+                if let Some(turn) = line
+                    .strip_prefix("camera ")
+                    .and_then(|name| names.iter().position(|n| n == name))
+                {
+                    let on = !sessions[turn].snapshot().borrow().camera;
+                    sessions[turn].choose_camera(Some("teste".to_owned()));
+                    sessions[turn].set_camera(on);
+                    continue;
+                }
                 let (screen, name) = match line.strip_prefix("tela ") {
                     Some(name) => (true, name),
                     None => (false, line.as_str()),
