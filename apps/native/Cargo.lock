@@ -6553,6 +6553,7 @@ dependencies = [
  "minisign-verify",
  "nnnoiseless",
  "nokhwa",
+ "nokhwa-bindings-windows",
  "reqwest",
  "resvg",
  "self-replace",
