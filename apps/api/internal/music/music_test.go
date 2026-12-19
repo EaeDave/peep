@@ -415,7 +415,7 @@ func TestBotLeaves(t *testing.T) {
 		e.lk.set(gdn)
 		e.s.sweep(context.Background(), time.Now())
 		waitFor(t, "bot out", func() bool { return b.is(func(b *fakeBot) bool { return b.closed }) })
-		if e.room(gdn).active() {
+		if rm := e.room(gdn); rm.active() {
 			t.Fatal("queue kept with nobody in the room")
 		}
 	})
