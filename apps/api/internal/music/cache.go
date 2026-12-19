@@ -2,6 +2,7 @@ package music
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -42,6 +43,25 @@ func (a *audio) index(ms int64) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return sort.Search(len(a.p.frames), func(i int) bool { return a.p.frames[i].at >= ms })
+}
+
+var errReplaced = errors.New("replaced by the uploader's retry")
+
+// cancel ends an unfinished upload so its uploader's retry can take its place.
+func (a *audio) cancel(identity string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.by != identity || a.done || a.err != nil {
+		return false
+	}
+	a.err = errReplaced
+	return true
+}
+
+func (a *audio) failure() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.err
 }
 
 func (a *audio) count() int {

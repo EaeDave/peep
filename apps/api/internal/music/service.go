@@ -330,7 +330,7 @@ func (s *Service) resume(rm *room) {
 
 // playAlone is /play without a song: resumes a pause, or after /stop (or the bot
 // leaving) plays the last song from the start.
-func (s *Service) playAlone(rm *room, name, identity string, now time.Time) bool {
+func (s *Service) playAlone(rm *room, name, identity string, now time.Time) (need bool, id string) {
 	switch {
 	case rm.Current != nil:
 		if rm.Paused {
@@ -340,9 +340,9 @@ func (s *Service) playAlone(rm *room, name, identity string, now time.Time) bool
 		l := rm.Last
 		t := Track{VideoID: l.VideoID, Title: l.Title, Channel: l.Channel, DurationMs: l.DurationMs, Thumbnail: l.Thumbnail,
 			RequestedBy: name, Identity: identity, Added: now}
-		return s.enqueue(rm, &t, now)
+		return s.enqueue(rm, &t, now), t.VideoID
 	}
-	return false
+	return false, ""
 }
 
 func (s *Service) seek(rm *room, ms int64) {

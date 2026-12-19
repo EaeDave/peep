@@ -730,3 +730,64 @@ func TestSongLeavingTheCacheIsAskedAgain(t *testing.T) {
 		t.Fatalf("redownload of a song not in the room: %d", c)
 	}
 }
+
+// The uploader sending again (a Wi-Fi blip) replaces its own upload in progress and the
+// room keeps the song; someone else's upload in the meantime is still refused.
+func TestUploadRetryReplacesOwn(t *testing.T) {
+	e := newEnv(t, t.TempDir())
+	e.lk.set(gdn, "bia-1", "leo-3")
+	if _, need := e.play(gdn, "bia-1", lua, 3000); !need {
+		t.Fatal("not asked to upload")
+	}
+	file := opusWebM(3000)
+	pr, pw := io.Pipe()
+	done := make(chan int, 1)
+	go func() { done <- e.put(gdn, "bia-1", lua, pr) }()
+	pw.Write(file[:len(file)/2])
+	waitFor(t, "playing the arriving song", func() bool {
+		cur := e.room(gdn).Current
+		return cur != nil && cur.VideoID == lua
+	})
+	if c := e.put(gdn, "leo-3", lua, bytes.NewReader(file)); c != 409 {
+		t.Fatalf("someone else's upload meanwhile: %d", c)
+	}
+	if c := e.put(gdn, "bia-1", lua, bytes.NewReader(file)); c != 204 {
+		t.Fatalf("the uploader's retry: %d", c)
+	}
+	e.s.mu.Lock()
+	cached := e.s.cache.has(lua)
+	e.s.mu.Unlock()
+	if cur := e.room(gdn).Current; cur == nil || cur.VideoID != lua || !cached {
+		t.Fatalf("after the retry: playing %+v cached=%v", cur, cached)
+	}
+	pw.CloseWithError(errors.New("wifi gone"))
+	if c := <-done; c == 204 {
+		t.Fatal("the replaced upload also succeeded")
+	}
+	if cur := e.room(gdn).Current; cur == nil || cur.VideoID != lua {
+		t.Fatalf("the cut upload dropped the song: %+v", cur)
+	}
+}
+
+// /play alone after /stop says which song to send when the last one left the cache.
+func TestPlayAloneAsksForTheLastSong(t *testing.T) {
+	e := newEnv(t, t.TempDir())
+	e.lk.set(gdn, "bia-1")
+	e.cached(gdn, "bia-1", lua, 60000)
+	e.cmd(gdn, "stop", map[string]any{"identity": "bia-1"})
+	e.s.mu.Lock()
+	e.s.cache.remove(lua)
+	e.s.mu.Unlock()
+	w := e.cmd(gdn, "play", map[string]any{"identity": "bia-1"})
+	var res struct {
+		Need    bool
+		VideoID string `json:"videoId"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &res)
+	if w.Code != 200 || !res.Need || res.VideoID != lua {
+		t.Fatalf("/play alone: %d %s", w.Code, w.Body)
+	}
+	if c := e.put(gdn, "bia-1", lua, bytes.NewReader(opusWebM(60000))); c != 204 {
+		t.Fatalf("upload: %d", c)
+	}
+}

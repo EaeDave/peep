@@ -158,6 +158,10 @@ func (s *Service) stream(rm *room, b Bot, wake chan struct{}, gen int, a *audio,
 			}
 			continue
 		}
+		if f.at < start {
+			i++ // an upload arriving again from the start (its uploader's retry): wait for the position
+			continue
+		}
 		if base < 0 {
 			t0, base = time.Now(), f.at
 			if !s.anchor(rm, gen, f.at, true) {

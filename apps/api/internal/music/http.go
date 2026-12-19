@@ -152,9 +152,9 @@ func (s *Service) command(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}
-		need := false
+		need, id := false, c.VideoID
 		if c.VideoID == "" || action == "resume" {
-			need = s.playAlone(rm, name, c.Identity, now)
+			need, id = s.playAlone(rm, name, c.Identity, now)
 		} else {
 			if len(rm.Queue) >= maxQueue {
 				writeErr(w, http.StatusConflict, "queue full")
@@ -177,7 +177,11 @@ func (s *Service) command(w http.ResponseWriter, r *http.Request) {
 			}
 			need = s.enqueue(rm, t, now)
 		}
-		writeJSON(w, http.StatusOK, map[string]bool{"need": need})
+		res := map[string]any{"need": need}
+		if need {
+			res["videoId"] = id // /play alone: the app learns which song to send
+		}
+		writeJSON(w, http.StatusOK, res)
 		return
 	case "pause":
 		if rm.Current != nil && !rm.Paused {
@@ -257,19 +261,23 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := s.wanted(code, id)
+	old := s.incoming[id]
 	all, own := s.uploading(identity)
+	if old != nil && old.by == identity {
+		all, own = all-1, own-1 // a retry takes the place of its own upload
+	}
 	switch {
 	case t == nil:
 		s.mu.Unlock()
 		writeErr(w, http.StatusNotFound, "not in the room's queue")
 		return
-	case s.cache.has(id) || s.incoming[id] != nil:
-		s.mu.Unlock()
-		writeErr(w, http.StatusConflict, "already here")
-		return
 	case all >= maxUploads || own >= uploadsEach:
 		s.mu.Unlock()
 		writeErr(w, http.StatusTooManyRequests, "too many uploads at once")
+		return
+	case s.cache.has(id) || old != nil && !old.cancel(identity):
+		s.mu.Unlock()
+		writeErr(w, http.StatusConflict, "already here")
 		return
 	}
 	size := 0
@@ -278,6 +286,20 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	a := &audio{p: newParser(size), by: identity}
 	s.incoming[id] = a
+	if old != nil {
+		// The uploader's own retry (a Wi-Fi blip): rooms playing the cut upload wait
+		// at their position for this one.
+		now := time.Now()
+		for _, rm := range s.rooms {
+			if rm.audio == old {
+				rm.PosMs, rm.live = s.pos(rm, now), false
+				rm.audio = a
+				rm.gen++
+				s.wakeup(rm)
+				s.changed(rm)
+			}
+		}
+	}
 	meta := Meta{Title: t.Title, Channel: t.Channel, DurationMs: t.DurationMs, Thumbnail: t.Thumbnail, Uploader: name}
 	s.mu.Unlock()
 
@@ -339,6 +361,9 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, a *
 		}
 		rc.SetReadDeadline(until)
 		n, err := body.Read(buf)
+		if e := a.failure(); e != nil {
+			return e // replaced by its uploader's retry
+		}
 		if n > 0 {
 			if e := a.feed(buf[:n]); e != nil {
 				return e
@@ -362,8 +387,11 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, a *
 		return errDuration
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.err != nil {
+		return a.err
+	}
 	a.done = true
-	a.mu.Unlock()
 	return nil
 }
 
