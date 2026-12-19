@@ -245,7 +245,9 @@ func (s *Server) inviteJoin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "link not found")
 			return
 		}
-		s.issueJoin(w, r, code, nil)
+		if name, ok := readName(w, r); ok {
+			s.issueJoin(w, code, name, nil)
+		}
 		return
 	}
 	rm, err := s.liveRoom(r.Context(), code)
@@ -263,12 +265,17 @@ func (s *Server) inviteJoin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "link not found")
 		return
 	}
+	// Read before the generation check below, so a rotation during the read is caught.
+	name, ok := readName(w, r)
+	if !ok {
+		return
+	}
 	now := time.Now()
 	if !meta.Private {
 		if !s.store.Exists(code, now) {
 			s.store.Adopt(code, time.Unix(rm.CreationTime, 0), now)
 		}
-		s.issueJoin(w, r, code, nil)
+		s.issueJoin(w, code, name, nil)
 		return
 	}
 	// The link changed while this request ran: it no longer opens the room.
@@ -276,15 +283,11 @@ func (s *Server) inviteJoin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "link not found")
 		return
 	}
-	s.issueJoin(w, r, code, map[string]any{"pass": s.passBearer(code, rm.CreationTime, meta.Gen, now.Add(PassTTL)), "private": true})
+	s.issueJoin(w, code, name, map[string]any{"pass": s.passBearer(code, rm.CreationTime, meta.Gen, now.Add(PassTTL)), "private": true})
 }
 
 // issueJoin answers a join by link with the LiveKit token, plus extra fields.
-func (s *Server) issueJoin(w http.ResponseWriter, r *http.Request, code string, extra map[string]any) {
-	name, ok := readName(w, r)
-	if !ok {
-		return
-	}
+func (s *Server) issueJoin(w http.ResponseWriter, code, name string, extra map[string]any) {
 	jwt, err := token.Issue(s.cfg.APIKey, s.cfg.APISecret, code, name)
 	if err != nil {
 		slog.Error("issue token", "err", err)
