@@ -110,6 +110,29 @@ pub fn section_label(text: &str) -> Div {
         .child(SharedString::from(text.to_uppercase()))
 }
 
+/// A pessoa como todas as telas mostram: as iniciais num círculo.
+pub fn avatar(name: &str, size: Pixels) -> Div {
+    div()
+        .size(size)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(HOVER))
+        .text_size(size * 0.36)
+        .font_weight(FontWeight::BOLD)
+        .child(initials(name))
+}
+
+fn initials(name: &str) -> String {
+    name.trim()
+        .chars()
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
 const THEME: &str = r##"{
   "name": "Peep",
   "mode": "dark",
@@ -176,4 +199,17 @@ pub fn init(cx: &mut App) {
         .expect("fontes embutidas inválidas");
     let config: ThemeConfig = serde_json::from_str(THEME).expect("tema embutido inválido");
     Theme::update(cx, |theme| theme.apply_config(&Rc::new(config)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_are_the_first_two_letters_in_capitals() {
+        assert_eq!(initials("dudu"), "DU");
+        assert_eq!(initials(" léo"), "LÉ");
+        assert_eq!(initials("a"), "A");
+        assert_eq!(initials(""), "");
+    }
 }

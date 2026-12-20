@@ -36,7 +36,7 @@ use crate::link::{self, RoomLink};
 use crate::music::{self, Music, MusicEvent};
 use crate::platform::{self, sounds::Sound};
 use crate::room::{Feed, Link, Member, MicSource, Options, Session, Snapshot};
-use crate::theme;
+use crate::theme::{self, avatar};
 use settings::{Section, Settings};
 use sidebar::Thumb;
 use video::Video;
@@ -123,14 +123,6 @@ const RAIL: Pixels = theme::BAR;
 /// A lateral vira trilho quando a pessoa recolhe ou quando a janela fica estreita (meia tela).
 fn is_rail(collapsed: bool, window_width: Pixels) -> bool {
     collapsed || window_width < px(900.)
-}
-
-fn initials(name: &str) -> String {
-    name.trim()
-        .chars()
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
 }
 
 /// Uma consulta que falha sozinha (rede piscando) não apaga a lista que está na tela: só a segunda
@@ -282,20 +274,6 @@ fn glow(color: u32, alpha: f32, blur: Pixels) -> Vec<BoxShadow> {
         spread_radius: px(0.),
         inset: false,
     }]
-}
-
-fn avatar(name: &str, size: Pixels) -> Div {
-    div()
-        .size(size)
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(rgb(theme::HOVER))
-        .text_size(size * 0.36)
-        .font_bold()
-        .child(initials(name))
 }
 
 /// A sala em que a pessoa está.
@@ -2104,13 +2082,5 @@ mod tests {
         assert!(!is_blip(&list, &Err(api::Error::Key), false));
         assert!(!is_blip(&None, &offline, false));
         assert!(!is_blip(&list, &Ok(Server::default()), false));
-    }
-
-    #[test]
-    fn initials_are_the_first_two_letters_in_capitals() {
-        assert_eq!(initials("dudu"), "DU");
-        assert_eq!(initials(" léo"), "LÉ");
-        assert_eq!(initials("a"), "A");
-        assert_eq!(initials(""), "");
     }
 }
