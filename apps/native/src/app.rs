@@ -1,5 +1,6 @@
 //! A janela: lateral com as salas, e no centro o Início ou a sala aberta.
 
+mod card;
 mod column;
 mod home;
 mod settings;
@@ -24,7 +25,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, BoxShadow, ClipboardItem, Context, Div,
-    ElementId, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, Window, actions, div, prelude::FluentBuilder as _, px, rgb,
 };
@@ -162,6 +163,8 @@ struct Face {
     speaking: bool,
     /// Quem assiste a tela dela, pelos nomes. Só a sala aberta sabe.
     viewers: Vec<SharedString>,
+    /// Quando entrou, em milissegundos desde 1970; 0 quando não se sabe (fora da sala aberta).
+    joined_at: i64,
 }
 
 /// As pessoas da sala aberta, cada uma com quem assiste a tela dela.
@@ -200,6 +203,7 @@ impl From<&Person> for Face {
             screen: person.screen,
             speaking: false,
             viewers: Vec::new(),
+            joined_at: 0,
         }
     }
 }
@@ -217,25 +221,27 @@ impl From<&Member> for Face {
             screen: member.screen,
             speaking: member.speaking,
             viewers: Vec::new(),
+            joined_at: member.joined_at,
         }
     }
 }
 
 /// O selo de quem transmite a tela, com um olho e quantos assistem (os nomes ao passar o mouse).
-/// `text` é a cor do fundo em volta.
-fn live_badge(id: SharedString, text: Hsla, viewers: &[SharedString]) -> Div {
+/// `over_video` põe um fundo escuro atrás do olho, para ele aparecer sobre a imagem.
+fn live_badge(id: SharedString, over_video: bool, viewers: &[SharedString]) -> Div {
     let names = SharedString::from(viewers.join(", "));
     h_flex()
-        .gap_1()
-        .child(live_dot(id.clone(), text))
+        .gap_2()
+        .child(live_dot(id.clone()))
         .when(!viewers.is_empty(), |badge| {
             badge.child(
                 h_flex()
                     .id(SharedString::from(format!("{id}-olho")))
                     .gap(theme::SPACE_XS)
-                    .px_1()
-                    .rounded_full()
-                    .bg(tint(theme::BLACK, 0.45))
+                    .when(over_video, |eye| {
+                        eye.px_1().rounded_full().bg(tint(theme::BLACK, 0.45))
+                    })
+                    .when(!over_video, |eye| eye.text_color(rgb(theme::MUTED)))
                     .text_size(theme::TEXT_LABEL)
                     .font_semibold()
                     .child(Icon::new(IconName::Eye).xsmall())
@@ -245,40 +251,42 @@ fn live_badge(id: SharedString, text: Hsla, viewers: &[SharedString]) -> Div {
         })
 }
 
-fn live_dot(id: impl Into<ElementId>, text: Hsla) -> Div {
+fn live_dot(id: impl Into<ElementId>) -> Div {
+    let white = rgb(theme::WHITE);
     h_flex()
+        .h(px(18.))
         .gap(theme::SPACE_XS)
-        .px_1()
+        .px(px(6.))
         .rounded_full()
         .bg(rgb(theme::LIVE))
-        .shadow(glow(theme::LIVE, 0.45, px(8.)))
-        .text_color(text)
+        .text_color(white)
         .text_size(theme::TEXT_BADGE)
         .font_bold()
         .child(
-            // O ponto pisca três vezes quando o selo aparece e fica aceso: pulsar sem parar
-            // redesenharia a janela inteira o tempo todo. Com "reduzir movimento", já aceso.
-            div().size(px(5.)).rounded_full().bg(text).with_animation(
+            // Pulsa a cada 1,6 s enquanto o selo está na tela. Com "reduzir movimento", aceso.
+            div().size(px(6.)).rounded_full().bg(white).with_animation(
                 id,
-                Animation::new(theme::LIVE_PULSE * 3).with_easing(|delta| {
-                    0.35 + 0.65 * (0.5 + 0.5 * (delta * 3. * std::f32::consts::TAU).cos())
-                }),
+                Animation::new(theme::LIVE_PULSE)
+                    .repeat()
+                    .with_easing(|delta| {
+                        0.35 + 0.65 * (0.5 + 0.5 * (delta * std::f32::consts::TAU).cos())
+                    }),
                 |dot, delta| dot.opacity(delta),
             ),
         )
         .child("AO VIVO")
 }
 
-/// Um brilho de `color` em volta do elemento, como uma luz acesa; `alpha` 0 apaga.
-fn glow(color: u32, alpha: f32, blur: Pixels) -> Vec<BoxShadow> {
+/// Um halo de `color` com `width` em volta do elemento, de borda nítida; `alpha` 0 apaga.
+fn halo(color: u32, alpha: f32, width: Pixels) -> Vec<BoxShadow> {
     if alpha <= 0. {
         return Vec::new();
     }
     vec![BoxShadow {
         color: tint(color, alpha).into(),
         offset: gpui_kit::point(px(0.), px(0.)),
-        blur_radius: blur,
-        spread_radius: px(0.),
+        blur_radius: px(0.),
+        spread_radius: width,
         inset: false,
     }]
 }
@@ -2088,6 +2096,7 @@ mod tests {
             watching: None,
             deafened: false,
             emoji: String::new(),
+            joined_at: 0,
         };
         Snapshot {
             link,
@@ -2099,6 +2108,8 @@ mod tests {
             sharing: None,
             camera: false,
             media_error: None,
+            ping: None,
+            server: String::new(),
         }
     }
 

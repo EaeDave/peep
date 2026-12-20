@@ -25,7 +25,7 @@ fn live(server: &Server) -> impl Iterator<Item = (&Room, &Person)> {
     })
 }
 
-fn people_count(count: usize) -> String {
+pub(super) fn people_count(count: usize) -> String {
     if count == 1 {
         "1 pessoa".into()
     } else {

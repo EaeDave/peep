@@ -226,12 +226,10 @@ impl Music {
         })
     }
 
-    /// O que a lateral mostra no lugar do nome do bot.
-    pub fn label(&self) -> SharedString {
-        match self.current() {
-            Some(playing) => format!("Tocando: {}", playing.title).into(),
-            None => MUSIC_NAME.into(),
-        }
+    /// A música tocando agora, que a lateral mostra ao lado do nome do bot.
+    pub fn title(&self) -> Option<SharedString> {
+        self.current()
+            .map(|playing| SharedString::from(&playing.title))
     }
 
     /// A lista do `/play` está aberta: as setas, o Enter e o Esc são dela.
@@ -777,9 +775,9 @@ fn skip_button(id: &'static str, music: &WeakEntity<Music>) -> Button {
         .on_click(on(music, |music, cx| music.control("skip", cx)))
 }
 
-/// O que a lateral mostra no lugar do nome do bot.
-pub fn bot_label(music: Option<&Entity<Music>>, cx: &App) -> SharedString {
-    music.map_or_else(|| MUSIC_NAME.into(), |music| music.read(cx).label())
+/// A música que o bot da sala toca agora, para a lateral.
+pub fn bot_title(music: Option<&Entity<Music>>, cx: &App) -> Option<SharedString> {
+    music?.read(cx).title()
 }
 
 /// O cartão fixo no topo do chat; recolhido, ou com o chat rolado para cima (`compact`), é uma

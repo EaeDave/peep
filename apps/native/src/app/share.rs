@@ -457,7 +457,6 @@ impl Peep {
             .as_ref()
             .and_then(|room| room.share_title.clone())
             .unwrap_or_else(|| "Sua tela".into());
-        let background = cx.theme().background;
         let heights = HEIGHTS.map(|height| {
             choice(
                 SharedString::from(format!("ao-vivo-{height}p")),
@@ -491,7 +490,7 @@ impl Peep {
                     .justify_between()
                     .gap_2()
                     .child(div().truncate().font_semibold().child(title))
-                    .child(super::live_badge("ao-vivo-meu".into(), background, &[])),
+                    .child(super::live_badge("ao-vivo-meu".into(), false, &[])),
             )
             .child(
                 v_flex()

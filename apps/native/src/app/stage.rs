@@ -20,9 +20,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, rgb, size,
 };
 
+use super::home::people_count;
 use super::{
     Active, Back, Face, Peep, ToggleCameras, ToggleFullscreen, ToggleSidebar, avatar, column,
-    column_cameras, faces, live_badge, my_column_camera, tint,
+    column_cameras, faces, live_badge, my_column_camera, people, tint,
 };
 use crate::config::Corner;
 use crate::music;
@@ -314,12 +315,20 @@ impl Peep {
             )
             .child(
                 div()
-                    .flex_1()
+                    .min_w_0()
                     .truncate()
                     .text_size(theme::TEXT_TITLE)
                     .font_bold()
                     .child(room.label.clone()),
             )
+            .children(room.snapshot.as_ref().map(|snapshot| {
+                div()
+                    .flex_shrink_0()
+                    .text_size(theme::TEXT_SECONDARY)
+                    .text_color(muted)
+                    .child(people_count(people(&faces(&snapshot.members))))
+            }))
+            .child(div().flex_1())
             .children(self.update_ready_button(cx))
             .child(
                 Button::new("convite")
@@ -518,8 +527,7 @@ impl Peep {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, radius) = (theme.muted_foreground, theme::RADIUS_TILE);
+        let radius = theme::RADIUS_TILE;
         let ring = transition(
             (face.identity.clone(), "bloco"),
             if face.speaking { 1. } else { 0. },
@@ -532,6 +540,39 @@ impl Peep {
             .sample(window, cx)
             .progress;
         let camera = self.camera(face, size, window);
+        // O nome numa pílula com o microfone dentro; clicar abre o cartão da pessoa.
+        let mic_off = !face.mic || face.deafened;
+        let pill = h_flex()
+            .gap_2()
+            .child(div().min_w_0().truncate().child(face.name.clone()))
+            .child(
+                Icon::new(if mic_off {
+                    IconName::MicOff
+                } else {
+                    IconName::Mic
+                })
+                .small(),
+            )
+            .when(face.deafened, |pill| {
+                pill.child(Icon::new(IconName::HeadphoneOff).small())
+            });
+        let pill = match &self.room {
+            Some(open) => {
+                let trigger = Button::new(SharedString::from(format!("nome-{}", face.identity)))
+                    .active(theme::sink)
+                    .ghost()
+                    .h(theme::HEIGHT_SM)
+                    .px_3()
+                    .rounded_full()
+                    .bg(tint(theme::BLACK, 0.45))
+                    .text_size(theme::TEXT_SECONDARY)
+                    .font_semibold()
+                    .child(pill);
+                let id = SharedString::from(format!("cartao-bloco-{}", face.identity));
+                self.person_card(id, face, open, Anchor::BottomLeft, trigger, cx)
+            }
+            None => name_label(face.name.clone()).into_any_element(),
+        };
         div()
             .relative()
             .w(size.width)
@@ -539,10 +580,13 @@ impl Peep {
             .flex()
             .items_center()
             .justify_center()
-            .overflow_hidden()
             .rounded(radius)
             .bg(rgb(theme::SURFACE))
-            .shadow(super::glow(theme::SPEAKING, 0.5 * ring, px(18.)))
+            .shadow(super::halo(
+                theme::SPEAKING,
+                theme::HALO_TILE * ring,
+                px(4.),
+            ))
             .opacity(enter)
             .map(|tile| match camera {
                 Some(camera) => tile.child(camera.rounded(radius)),
@@ -557,15 +601,8 @@ impl Peep {
                     .absolute()
                     .left_3()
                     .right_3()
-                    .bottom_2()
-                    .gap_2()
-                    .child(name_label(face.name.clone()))
-                    .when(!face.mic || face.deafened, |row| {
-                        row.child(Icon::new(IconName::MicOff).small().text_color(muted))
-                    })
-                    .when(face.deafened, |row| {
-                        row.child(Icon::new(IconName::HeadphoneOff).small().text_color(muted))
-                    }),
+                    .bottom_3()
+                    .child(pill),
             )
             // Por cima do vídeo, para o anel de quem fala não ficar escondido.
             .child(
@@ -605,8 +642,7 @@ impl Peep {
         if face.me {
             return self.my_screen_tile(face, size, small, window, cx);
         }
-        let theme = cx.theme();
-        let (background, radius) = (theme.background, theme::RADIUS_TILE);
+        let radius = theme::RADIUS_TILE;
         let identity = face.identity.to_string();
         let watch = Button::new(SharedString::from(format!("assistir-{}", face.identity)))
             .active(theme::sink)
@@ -627,11 +663,11 @@ impl Peep {
             .child(if small {
                 watch.primary().outline().small()
             } else {
-                watch.primary()
+                watch.primary().h(theme::HEIGHT_MD).px_6().font_semibold()
             })
-            .child(div().absolute().top_2().left_2().child(live_badge(
+            .child(div().absolute().top_3().left_3().child(live_badge(
                 SharedString::from(format!("ao-vivo-{}", face.identity)),
-                background,
+                true,
                 &face.viewers,
             )))
             .when(!small, |tile| {
@@ -657,8 +693,7 @@ impl Peep {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (background, radius) = (theme.background, theme::RADIUS_TILE);
+        let radius = theme::RADIUS_TILE;
         let pause = !window.is_window_active();
         let video = self.video(&face.identity, Feed::Screen);
         if let Some(video) = video {
@@ -693,9 +728,9 @@ impl Peep {
             .when(pause && small, |tile| {
                 tile.child(div().absolute().inset_0().bg(tint(theme::BLACK, 0.6)))
             })
-            .child(div().absolute().top_2().left_2().child(live_badge(
+            .child(div().absolute().top_3().left_3().child(live_badge(
                 SharedString::from(format!("ao-vivo-{}", face.identity)),
-                background,
+                true,
                 &face.viewers,
             )))
             .child(
@@ -703,7 +738,7 @@ impl Peep {
                     .absolute()
                     .left_3()
                     .right_3()
-                    .bottom_2()
+                    .bottom_3()
                     .child(name_label("Tua tela".into())),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.watch(Some(key.clone()), cx)))
@@ -831,7 +866,7 @@ impl Peep {
                         let viewers = face.as_ref().map_or(&[][..], |face| &face.viewers);
                         chip.child(live_badge(
                             SharedString::from(format!("ao-vivo-palco-{identity}")),
-                            background,
+                            true,
                             viewers,
                         ))
                     }),
@@ -956,9 +991,10 @@ fn name_label(name: SharedString) -> Div {
     div()
         .min_w_0()
         .truncate()
-        .px_2()
+        .px_3()
+        .py(px(3.))
         .rounded_full()
-        .bg(tint(theme::BLACK, 0.35))
+        .bg(tint(theme::BLACK, 0.45))
         .text_size(theme::TEXT_SECONDARY)
         .font_semibold()
         .child(name)

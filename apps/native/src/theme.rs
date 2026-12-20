@@ -108,6 +108,12 @@ pub const NOTICE_TIME: Duration = Duration::from_secs(3);
 pub const COPIED_TIME: Duration = Duration::from_millis(1500);
 /// O brilho da linha da sala em que acabei de entrar: a cor de ação nesta opacidade.
 pub const GLOW: f32 = 0.15;
+/// O halo verde de quem fala: na lateral, em volta do anel do avatar.
+pub const HALO_ROW: f32 = 0.12;
+/// O halo verde de quem fala em volta do bloco, de 4 px.
+pub const HALO_TILE: f32 = 0.15;
+/// Uma sala temporária vazia esmaece até esta opacidade antes de sumir.
+pub const EMPTY_ROOM: f32 = 0.35;
 
 /// A transição de `speed`. Com "reduzir movimento" no sistema (lido pelo `gpui_kit::init`), o
 /// valor final é adotado na hora; as `Animation` do GPUI também param.
@@ -166,7 +172,8 @@ pub fn avatar(name: &str, emoji: &str, size: Pixels) -> Div {
         .child(initials(name))
 }
 
-const WHITE: u32 = 0xFFFFFF;
+/// Texto sobre cor forte: iniciais do avatar e o selo AO VIVO.
+pub const WHITE: u32 = 0xFFFFFF;
 
 /// A cor da pessoa: o mesmo nome dá a mesma cor em todo app, sem nada guardado no servidor.
 /// FNV-1a de 32 bits do nome em minúsculas.
