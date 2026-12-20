@@ -82,6 +82,8 @@ pub struct Music {
     seeking: bool,
     /// O mesmo volume do clique no nome do bot; a janela mantém os dois iguais.
     pub volume: Entity<SliderState>,
+    /// O bot está silenciado para mim: o volume fica guardado e o controle, parado.
+    pub silenced: bool,
     /// O cartão numa linha só.
     collapsed: bool,
     /// O bot estava na sala na última foto dela.
@@ -154,6 +156,7 @@ impl Music {
             timeline,
             seeking: false,
             volume,
+            silenced: false,
             collapsed,
             bot_here: false,
             _timeline: subscription,
@@ -877,7 +880,8 @@ pub fn card(
                         )
                         .child(toggle)
                         .child(skip)
-                        .child(fold(music.collapsed)),
+                        // Rolado para cima sem estar recolhido, a seta não mudaria nada na hora.
+                        .when(music.collapsed, |row| row.child(fold(true))),
                 )
                 .into_any_element(),
         );
@@ -966,7 +970,11 @@ pub fn card(
                             .text_color(muted)
                             .ml_2(),
                     )
-                    .child(div().w(px(80.)).child(Slider::new(&music.volume)))
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .child(Slider::new(&music.volume).disabled(music.silenced)),
+                    )
                     .child(div().flex_1())
                     .child(queue),
             )

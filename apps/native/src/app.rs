@@ -1565,11 +1565,18 @@ impl Peep {
         let Some(room) = &self.room else {
             return;
         };
-        let percent = self.config.chosen_volume(self.bot_name(), false) * 100.;
-        let card = room
-            .music
-            .as_ref()
-            .map(|music| music.read(cx).volume.clone());
+        let name = self.bot_name();
+        let percent = self.config.chosen_volume(name, false) * 100.;
+        let silenced = self.config.silenced.iter().any(|other| other == name);
+        let card = room.music.as_ref().map(|music| {
+            music.update(cx, |music, cx| {
+                if music.silenced != silenced {
+                    music.silenced = silenced;
+                    cx.notify();
+                }
+                music.volume.clone()
+            })
+        });
         let member = room
             .sliders
             .iter()

@@ -83,6 +83,8 @@ pub struct Config {
     pub cameras_corner: Corner,
     /// O cartão do Peep Music recolhido numa linha, em todas as salas.
     pub music_collapsed: bool,
+    /// Até onde as migrações de [`Config::load`] já rodaram neste arquivo.
+    pub version: u32,
     /// Chaves que este app não usa (o app atual grava `webUrl`): voltam para o arquivo como vieram.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -140,6 +142,7 @@ impl Default for Config {
             fullscreen_cameras: true,
             cameras_corner: Corner::default(),
             music_collapsed: false,
+            version: 0,
             other: serde_json::Map::new(),
         }
     }
@@ -192,7 +195,22 @@ impl Config {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         config.remember_current();
+        config.migrate();
         config
+    }
+
+    /// Ajustes que rodam uma vez por arquivo.
+    fn migrate(&mut self) {
+        if self.version < 1 {
+            // Antes do equilíbrio do Peep Music, a música só ficava suportável quase no zero; com
+            // ele, esse volume quase não se ouve.
+            if let Some(volume) = self.volumes.get_mut(crate::music::MUSIC_NAME)
+                && *volume < 0.1
+            {
+                *volume = 1.;
+            }
+            self.version = 1;
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -409,6 +427,25 @@ mod tests {
         assert_eq!(saved["musicCollapsed"], true);
         let loaded: Config = serde_json::from_value(saved).unwrap();
         assert!(loaded.music_collapsed);
+    }
+
+    #[test]
+    fn a_music_volume_saved_near_zero_before_leveling_goes_back_to_full_once() {
+        let mut config: Config =
+            serde_json::from_str(r#"{"volumes":{"Peep Music":0.01,"Ana":0.05}}"#).unwrap();
+        config.migrate();
+        assert_eq!(config.volumes[crate::music::MUSIC_NAME], 1.);
+        assert_eq!(config.volumes["Ana"], 0.05, "gente não muda");
+        // Escolhido baixo depois do equilíbrio, fica.
+        config.volumes.insert(crate::music::MUSIC_NAME.into(), 0.05);
+        let mut saved: Config =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        saved.migrate();
+        assert_eq!(saved.volumes[crate::music::MUSIC_NAME], 0.05);
+        // Acima de 10%, já era uma escolha.
+        let mut config: Config = serde_json::from_str(r#"{"volumes":{"Peep Music":0.3}}"#).unwrap();
+        config.migrate();
+        assert_eq!(config.volumes[crate::music::MUSIC_NAME], 0.3);
     }
 
     #[test]

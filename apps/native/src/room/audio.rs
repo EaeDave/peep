@@ -125,12 +125,17 @@ const LEVEL_GATE: f32 = 0.003_16;
 /// quieto sobe devagar, sem bombear).
 const LEVEL_ATTACK: f32 = 0.3;
 const LEVEL_WINDOW: f32 = 3.0;
+/// Silêncio (ou nada chegando) por este tempo é troca de música: a próxima é medida do zero, em
+/// vez de herdar o ganho da anterior e subir devagar.
+const LEVEL_RESET: f32 = 1.0;
 
 /// O equilíbrio de volume do Peep Music: puxa o RMS da música para [`LEVEL_TARGET`].
 struct Leveler {
     /// Média dos quadrados, na escala de -1 a 1; zero antes do primeiro som.
     power: f32,
     gain: f32,
+    /// Há quanto tempo só vem silêncio.
+    quiet: f32,
 }
 
 impl Leveler {
@@ -138,14 +143,25 @@ impl Leveler {
         Self {
             power: 0.0,
             gain: 1.0,
+            quiet: 0.0,
+        }
+    }
+
+    /// Conta `seconds` de silêncio ou de fila vazia. O ganho fica como estava.
+    fn hush(&mut self, seconds: f32) {
+        self.quiet += seconds;
+        if self.quiet >= LEVEL_RESET {
+            self.power = 0.0;
         }
     }
 
     /// Conta `seconds` de áudio com potência média `power` e devolve o ganho novo.
     fn update(&mut self, power: f32, seconds: f32) -> f32 {
         if power < LEVEL_GATE * LEVEL_GATE {
+            self.hush(seconds);
             return self.gain;
         }
+        self.quiet = 0.0;
         self.power = if self.power == 0.0 {
             power
         } else {
@@ -243,6 +259,10 @@ impl Mixer {
         self.sum.resize(out.len(), 0.0);
         for voice in self.voices.values_mut() {
             if !voice.playing && voice.queue.len() < out.len() + SLACK {
+                // Um soluço da rede dura milissegundos; fila vazia por um segundo é fim de música.
+                if let Some(level) = &mut voice.level {
+                    level.hush(out.len() as f32 / RATE as f32);
+                }
                 continue;
             }
             let take = out.len().min(voice.queue.len());
@@ -542,6 +562,37 @@ mod tests {
             (half - (target - 6.0)).abs() < 1.0,
             "a 50% saiu em {half:.1} dB"
         );
+    }
+
+    #[test]
+    fn the_next_song_after_a_pause_is_measured_from_scratch() {
+        let target = 20.0 * LEVEL_TARGET.log10();
+        // A pausa vem como silêncio, ou como nada chegando.
+        for drained in [false, true] {
+            let mut mixer = Mixer::default();
+            mixer.add(
+                "musica".into(),
+                crate::room::MUSIC_IDENTITY.into(),
+                false,
+                1.0,
+            );
+            let mut phase = 0.0;
+            feed(&mut mixer, "musica", 0, 3);
+            music_level(&mut mixer, &mut phase, 0.5, 5);
+            // 1,5 s de pausa.
+            for _ in 0..150 {
+                if !drained {
+                    mixer.push("musica", &[0; FRAME]);
+                }
+                mixed(&mut mixer);
+            }
+            // Sem recomeçar, a baixa levaria uns 10 s para subir; recomeçando, chega logo.
+            let quiet = music_level(&mut mixer, &mut phase, 0.02, 1);
+            assert!(
+                (quiet - target).abs() < 1.0,
+                "baixa saiu em {quiet:.1} dB (fila vazia: {drained})"
+            );
+        }
     }
 
     #[test]
