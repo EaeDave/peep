@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use livekit::options::{TrackPublishOptions, VideoEncoding};
@@ -114,7 +114,7 @@ async fn join(code: &str, name: &str) -> Result<Join> {
         url: text("url")?,
         token: text("token")?,
         still: Some(Still {
-            url: format!("{base}/rooms/{code}/preview"),
+            url: format!("{base}/rooms/{code}"),
             secret,
         }),
     })
@@ -657,7 +657,7 @@ async fn video(
 
     let screen = bia.watch(&caio_id, Feed::Screen);
     let full = frame(&screen, |width, _| width == 1280).await;
-    let start = (screen.decoded(), std::time::Instant::now());
+    let start = (screen.decoded(), Instant::now());
     tokio::time::sleep(Duration::from_secs(2)).await;
     let fps = (screen.decoded() - start.0) as f64 / start.1.elapsed().as_secs_f64();
     checks.check(
@@ -729,14 +729,14 @@ async fn video(
 
 /// Quadros convertidos por segundo em `watch` ao longo de 2 s.
 async fn rate(watch: &Watch) -> f64 {
-    let start = (watch.decoded(), std::time::Instant::now());
+    let start = (watch.decoded(), Instant::now());
     tokio::time::sleep(Duration::from_secs(2)).await;
     (watch.decoded() - start.0) as f64 / start.1.elapsed().as_secs_f64()
 }
 
 /// Quantos quadros por segundo `watch` entrega a quem pega cada um, ao longo de `seconds`.
 async fn pull(watch: &Watch, seconds: f32) -> f64 {
-    let (start, mut count) = (std::time::Instant::now(), 0u32);
+    let (start, mut count) = (Instant::now(), 0u32);
     let window = Duration::from_secs_f32(seconds);
     tokio::time::timeout(window, async {
         loop {
@@ -747,6 +747,35 @@ async fn pull(watch: &Watch, seconds: f32) -> f64 {
     .await
     .ok();
     count as f64 / start.elapsed().as_secs_f64()
+}
+
+/// Quanto levou, a cada aviso de `GET /rooms/events` até `deadline`, para a lista mostrar a Ana
+/// sem microfone em `code`. Só o aviso conta: a consulta de 5 s do app não entra.
+async fn listed_mute(
+    changed: &mut tokio::sync::mpsc::Receiver<()>,
+    code: &str,
+    deadline: Instant,
+) -> Option<Duration> {
+    let start = Instant::now();
+    while tokio::time::timeout_at(deadline.into(), changed.recv())
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        let (base, secret) = server();
+        let listed = api::rooms(base, secret).await.ok()?;
+        let muted = listed
+            .rooms
+            .iter()
+            .filter(|room| room.code == code)
+            .flat_map(|room| &room.people)
+            .any(|p| p.name == "Ana" && !p.mic);
+        if muted {
+            return Some(start.elapsed());
+        }
+    }
+    None
 }
 
 /// O `preview` que a room-api mostra para `identity` na sala `code`.
@@ -1066,7 +1095,7 @@ async fn share(
         format!("{size:?}"),
     );
     // A própria imagem anda no ritmo da câmera (30 fps), não na metade.
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let mut frames = 0;
     while start.elapsed() < Duration::from_secs(2) {
         if tokio::time::timeout(LIMIT, preview.next()).await.is_err() {
@@ -1149,7 +1178,7 @@ async fn screen_sound(
         },
         sound: true,
     });
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let seen = until(state, |s| named(s, "Ana").is_some_and(|ana| ana.screen)).await;
     let Some(ana_id) = named(&state.borrow(), "Ana").map(|ana| ana.identity.clone()) else {
         checks.check("com som pedido, a tela começa", false, "a Ana não aparece");
@@ -1564,7 +1593,19 @@ async fn echo(checks: &mut Checks) -> Result<()> {
         "mic: true",
     );
 
+    let (base, secret) = server();
+    let mut changed = api::room_events(base, secret);
+    // O stream conecta e o que já estava a caminho passa antes de medir.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while changed.try_recv().is_ok() {}
+    let asked = Instant::now();
     ana.set_muted(true);
+    let pushed = listed_mute(&mut changed, &code, asked + Duration::from_secs(1)).await;
+    checks.check(
+        "outra sala vê a Ana muda em menos de 1 s",
+        pushed.is_some(),
+        format!("{pushed:?}"),
+    );
     let muted = until(&mut state, |s| named(s, "Ana").is_some_and(|ana| !ana.mic)).await;
     // O que já estava a caminho ainda toca por um instante.
     tokio::time::sleep(Duration::from_millis(500)).await;
