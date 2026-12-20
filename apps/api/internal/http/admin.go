@@ -18,6 +18,7 @@ import (
 	"github.com/livekit/protocol/livekit"
 
 	"peep/api/internal/rooms"
+	"peep/api/internal/token"
 )
 
 // AdminTTL is how long an admin login lasts. Tokens are stateless (HMAC), so a
@@ -149,6 +150,9 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 		stills := s.previews.keep(rm.Name, streaming, time.Now())
 		people := out[i].People
 		for _, p := range ps.Participants {
+			if p.Identity == token.MusicIdentity {
+				continue // a bot, not a person: never listed nor counted
+			}
 			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC(), Deafened: p.Attributes["ensurdecido"] == "1"}
 			for _, t := range p.Tracks {
 				on := !t.Muted

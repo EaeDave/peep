@@ -15,6 +15,7 @@ import (
 	"github.com/livekit/protocol/auth"
 	"github.com/livekit/protocol/webhook"
 	"peep/api/internal/rooms"
+	"peep/api/internal/token"
 )
 
 // Event IDs suppress LiveKit retries within this API process. No durable queue:
@@ -72,6 +73,10 @@ func (s *Server) livekitWebhook(w http.ResponseWriter, r *http.Request) {
 		p := event.GetParticipant()
 		if p == nil {
 			writeErr(w, http.StatusBadRequest, "missing participant")
+			return
+		}
+		if p.Identity == token.MusicIdentity {
+			w.WriteHeader(http.StatusNoContent) // the Peep Music coming and going is not news
 			return
 		}
 		name := p.Name

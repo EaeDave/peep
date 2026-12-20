@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -43,7 +44,12 @@ func (s *Server) chatPost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if b.Identity == "" || len(b.Identity) > 64 || !utf8.ValidString(b.Identity) {
+	// peep-music and its name are reserved: only the Peep Music's notices (musicNotice) speak as it.
+	if name == token.MusicName {
+		writeErr(w, http.StatusBadRequest, "invalid name")
+		return
+	}
+	if b.Identity == "" || len(b.Identity) > 64 || !utf8.ValidString(b.Identity) || b.Identity == token.MusicIdentity {
 		writeErr(w, http.StatusBadRequest, "invalid identity")
 		return
 	}
@@ -57,15 +63,55 @@ func (s *Server) chatPost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.pushChat(r.Context(), code, m)
+	writeJSON(w, http.StatusCreated, m)
+}
+
+// fromMusic: the request carries MUSIC_SECRET.
+func (s *Server) fromMusic(r *http.Request) bool {
+	return s.cfg.MusicSecret != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.cfg.MusicSecret)) == 1
+}
+
+// musicNotice stores and pushes a line of the Peep Music ("Tocando Lua, pedida por Davi").
+// Guarded by MUSIC_SECRET, which only the Peep Music service holds.
+func (s *Server) musicNotice(w http.ResponseWriter, r *http.Request) {
+	if !s.fromMusic(r) {
+		writeErr(w, http.StatusUnauthorized, "invalid music secret")
+		return
+	}
+	code, ok := s.code(w, r)
+	if !ok {
+		return
+	}
+	var b struct{ Text string }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&b); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	text, err := chat.CleanText(b.Text)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	m, err := s.chat.Post(code, token.MusicName, token.MusicIdentity, text, "", time.Now())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.pushChat(r.Context(), code, m)
+	writeJSON(w, http.StatusCreated, m)
+}
+
+// pushChat sends a stored message to everyone in the room.
+func (s *Server) pushChat(ctx context.Context, code string, m chat.Message) {
 	data, _ := json.Marshal(m)
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	topic := ChatTopic
 	if _, err := s.lk.SendData(ctx, &livekit.SendDataRequest{Room: code, Data: data, Kind: livekit.DataPacket_RELIABLE, Topic: &topic}); err != nil {
 		// Stored anyway: clients reload the history when they (re)connect.
 		slog.Warn("chat: livekit send data", "code", code, "err", err)
 	}
-	writeJSON(w, http.StatusCreated, m)
 }
 
 // chatUpload stores the raw body (an image or video, Content-Type required);

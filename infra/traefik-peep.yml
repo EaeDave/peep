@@ -14,6 +14,15 @@ http:
       entryPoints: [http]
       middlewares: [peep-https]
       service: peep-lk
+    # Peep Music (infra/music, host network) under the API's domain. The longer rule
+    # wins over the API's Host(`api.DOMINIO`). Delete this router without music.
+    peep-music:
+      rule: Host(`api.DOMINIO`) && PathPrefix(`/music`)
+      priority: 1000
+      entryPoints: [https]
+      service: peep-music
+      tls:
+        certResolver: letsencrypt
   middlewares:
     peep-https:
       redirectScheme:
@@ -23,6 +32,10 @@ http:
       loadBalancer:
         servers:
           - url: http://host.docker.internal:7880
+    peep-music:
+      loadBalancer:
+        servers:
+          - url: http://host.docker.internal:8090
 
 tcp:
   routers:

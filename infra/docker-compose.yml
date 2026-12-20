@@ -23,6 +23,10 @@ services:
       DISCORD_WEBHOOK_URL: "${DISCORD_WEBHOOK_URL:-}"
       # Optional name clients show for this server (they fall back to the host).
       SERVER_NAME: "${SERVER_NAME:-}"
+      # Optional Peep Music (infra/music): its public address, announced in GET /rooms,
+      # and the secret it uses to post chat lines. Empty: no music.
+      MUSIC_URL: "${MUSIC_URL:-}"
+      MUSIC_SECRET: "${MUSIC_SECRET:-}"
       # Fixed rooms (fixed-rooms.json) live here; the volume keeps them across deploys.
       DATA_DIR: "/data"
       PORT: "8080"
