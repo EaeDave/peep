@@ -6,6 +6,10 @@ name: native-teste
 on:
   pull_request:
     paths: ['apps/native/**', '.github/workflows/native-teste.yml']
+  # O cache de um PR só serve a ele; o do main serve a todos os PRs e à release.
+  push:
+    branches: [main]
+    paths: ['apps/native/**', '.github/workflows/native-teste.yml']
 
 permissions:
   contents: read
@@ -46,6 +50,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/native
+          # Só o main grava: cada PR gravando 1,7 GB estourava a cota de 10 GB do repositório.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo fmt --check
         working-directory: apps/native
@@ -66,6 +72,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/native
+          # A mesma chave do build de Windows da release (release.yml), que reaproveita este.
+          shared-key: Windows-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo build --release --locked
         working-directory: apps/native
