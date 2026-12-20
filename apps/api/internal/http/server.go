@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/livekit/protocol/livekit"
+	"github.com/twitchtv/twirp"
 
 	"peep/api/internal/chat"
 	"peep/api/internal/rooms"
@@ -30,6 +31,9 @@ type Config struct {
 	// Admin panel; disabled (routes absent) unless both are set.
 	AdminUser, AdminPassword string
 	DiscordWebhookURL        string
+	// MusicURL is where clients reach the Peep Music (announced in GET /rooms);
+	// MusicSecret lets it post its chat lines. Both empty: no music on this server.
+	MusicURL, MusicSecret string
 }
 
 // LiveKit is the subset of lksdk.RoomServiceClient the API uses (fakeable in tests).
@@ -79,6 +83,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /invites/{link}/join", s.auth(s.inviteJoin))
 	// No auth: <img>/<video> can't send headers; the 128-bit id is the capability.
 	mux.HandleFunc("GET /files/{id}", s.chatFile)
+	if s.cfg.MusicSecret != "" {
+		mux.HandleFunc("POST /internal/rooms/{code}/notice", s.musicNotice)
+	}
 	if s.adminEnabled() {
 		mux.HandleFunc("POST /admin/login", s.adminLogin)
 		mux.Handle("GET /admin/rooms", s.adminAuth(s.adminRooms))
@@ -138,7 +145,11 @@ func (s *Server) listRooms(w http.ResponseWriter, r *http.Request) {
 		}
 		public = append(public, rm)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.cfg.ServerName, "rooms": public})
+	res := map[string]any{"name": s.cfg.ServerName, "rooms": public}
+	if s.cfg.MusicURL != "" {
+		res["music"] = s.cfg.MusicURL
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
@@ -244,11 +255,18 @@ func (s *Server) getRoom(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	res, err := s.lk.ListRooms(ctx, &livekit.ListRoomsRequest{Names: []string{code}})
-	if err != nil {
-		slog.Warn("livekit list rooms", "err", err)
-	} else if len(res.Rooms) > 0 {
-		n = int(res.Rooms[0].NumParticipants)
+	res, err := s.lk.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: code})
+	var te twirp.Error
+	if errors.As(err, &te) && te.Code() == twirp.NotFound {
+		// not live: nobody in it
+	} else if err != nil {
+		slog.Warn("livekit list participants", "err", err)
+	} else {
+		for _, p := range res.Participants {
+			if p.Identity != token.MusicIdentity { // the bot is not a person
+				n++
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"exists": true, "participants": n})
 }
@@ -359,7 +377,8 @@ func (s *Server) rateLimit(h http.Handler) http.Handler {
 		p, now := r.URL.Path, time.Now()
 		var l *limiter
 		switch {
-		case p == "/healthz" || p == "/webhooks/livekit" || strings.HasPrefix(p, "/files/"):
+		// /internal: the Peep Music's lines all come from one address; only with its secret.
+		case p == "/healthz" || p == "/webhooks/livekit" || strings.HasPrefix(p, "/files/") || strings.HasPrefix(p, "/internal/") && s.fromMusic(r):
 		case r.Method == http.MethodGet && p == "/rooms":
 			l = s.chatRL // clients poll the list every 5 s; that must not eat the join/create budget
 		case strings.HasSuffix(p, "/messages") || strings.HasSuffix(p, "/files"):

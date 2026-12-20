@@ -1,0 +1,30 @@
+# Peep Music: separate Coolify app (Base Directory "/infra/music"), like LiveKit, so
+# API/web deploys never stop the songs. Optional: without it the server has no music.
+# Host network: the bot sends WebRTC to LiveKit (also host network) through the
+# real NIC, and Traefik reaches it at host.docker.internal:8090. See infra/README.md.
+services:
+  music:
+    build:
+      context: ../../apps/api
+      args:
+        CMD: music
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      LIVEKIT_URL: "http://127.0.0.1:7880"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:?}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:?}"
+      INVITE_SECRET: "${INVITE_SECRET:?}"
+      # Same value as MUSIC_SECRET in the API app: lets this service post its chat lines.
+      MUSIC_SECRET: "${MUSIC_SECRET:?}"
+      # Public API address (https://api.DOMINIO): the chat lines go through it.
+      ROOM_API_URL: "${ROOM_API_URL:?}"
+      MUSIC_CACHE_GB: "${MUSIC_CACHE_GB:-10}"
+      # Cache, queues and the second each room was at: kept across deploys by the volume.
+      DATA_DIR: "/data"
+      PORT: "8090"
+    volumes:
+      - music-data:/data
+
+volumes:
+  music-data:

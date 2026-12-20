@@ -59,3 +59,26 @@ func TestIssue(t *testing.T) {
 		t.Error("verified with wrong secret")
 	}
 }
+
+func TestIssueMusic(t *testing.T) {
+	jwt, err := IssueMusic("key", "secretsecretsecretsecretsecret12", "KJ7-29F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := auth.ParseAPIToken(jwt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, c, err := v.Verify("secretsecretsecretsecretsecret12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.Video
+	if v.Identity() != MusicIdentity || c.Name != MusicName || c.Attributes["kind"] != "music" || !g.RoomJoin || g.Room != "KJ7-29F" ||
+		!*g.CanPublish || !*g.CanPublishData || *g.CanSubscribe {
+		t.Errorf("grants %+v name %q identity %q", g, c.Name, v.Identity())
+	}
+	if !slices.Equal(g.CanPublishSources, []string{"microphone"}) {
+		t.Errorf("sources %v", g.CanPublishSources)
+	}
+}

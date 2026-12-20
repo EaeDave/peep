@@ -5,13 +5,18 @@ name: servidor-teste
 on:
   pull_request:
     paths: ['apps/api/**', 'apps/web/**', '.github/workflows/servidor-teste.yml']
+  # main redeploys the server on every push: check it there too.
+  push:
+    branches: [main]
+    paths: ['apps/api/**', 'apps/web/**', '.github/workflows/servidor-teste.yml']
 
 permissions:
   contents: read
 
 concurrency:
   group: servidor-${{ github.ref }}
-  cancel-in-progress: true
+  # A main push redeploys: its check must finish even after a newer push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   api:
