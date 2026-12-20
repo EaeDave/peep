@@ -36,7 +36,8 @@ pub(crate) struct Target {
 /// O que a janela mostra agora da própria tela; `None` sem o bloco à vista.
 pub(crate) type Shown = Arc<Mutex<Option<Target>>>;
 
-/// Para onde vai a miniatura: a rota da room-api e a chave do servidor.
+/// A rota da sala na room-api (`{base}/rooms/{code}`, ou a da miniatura com a identidade) e a
+/// chave do servidor.
 #[derive(Clone, Debug)]
 pub struct Still {
     pub url: String,

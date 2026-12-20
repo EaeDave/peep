@@ -146,7 +146,7 @@ impl Engine {
             }
             if let Some(still) = self.still.clone() {
                 mirror.send_stills(Still {
-                    url: format!("{}?identity={}", still.url, local.identity()),
+                    url: format!("{}/preview?identity={}", still.url, local.identity()),
                     ..still
                 });
             }

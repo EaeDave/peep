@@ -1,9 +1,14 @@
 package http
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/livekit/protocol/livekit"
 )
 
 // events tells every open GET /rooms/events stream that the room list changed.
@@ -97,4 +102,40 @@ func (s *Server) roomEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// roomChanged lets an app announce a change LiveKit sends no webhook for (mic,
+// deafen, camera mute) so other rooms see it now instead of on the 5 s poll.
+// ?identity= must be in the room, so the key alone cannot flood every stream.
+func (s *Server) roomChanged(w http.ResponseWriter, r *http.Request) {
+	code, ok := s.code(w, r)
+	if !ok {
+		return
+	}
+	identity := r.URL.Query().Get("identity")
+	if identity == "" {
+		writeErr(w, http.StatusBadRequest, "missing identity")
+		return
+	}
+	if !s.changedRL.allow(code+"/"+identity, time.Now()) {
+		writeErr(w, http.StatusTooManyRequests, "rate limited")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	res, err := s.lk.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: code})
+	if err != nil {
+		slog.Warn("changed: livekit list participants", "code", code, "err", err)
+		writeErr(w, http.StatusServiceUnavailable, "livekit unavailable")
+		return
+	}
+	if !slices.ContainsFunc(res.Participants, func(p *livekit.ParticipantInfo) bool { return p.Identity == identity }) {
+		writeErr(w, http.StatusForbidden, "not in this room")
+		return
+	}
+	// Private rooms are not listed, like in the webhook: nothing to announce.
+	if !s.store.IsPrivate(code) {
+		s.events.signal()
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

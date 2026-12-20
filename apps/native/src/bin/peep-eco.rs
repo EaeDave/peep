@@ -114,7 +114,7 @@ async fn join(code: &str, name: &str) -> Result<Join> {
         url: text("url")?,
         token: text("token")?,
         still: Some(Still {
-            url: format!("{base}/rooms/{code}/preview"),
+            url: format!("{base}/rooms/{code}"),
             secret,
         }),
     })

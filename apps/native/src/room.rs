@@ -68,8 +68,25 @@ use crate::api::RUNTIME;
 pub struct Join {
     pub url: String,
     pub token: String,
-    /// Para onde vai a miniatura da tela que eu transmitir; `None` não manda.
+    /// A rota da sala na room-api: miniaturas da tela e avisos de mudança; `None` não manda.
     pub still: Option<Still>,
+}
+
+/// Avisa a room-api que meu microfone, som ou câmera mudou: o LiveKit não manda webhook disso e
+/// as outras salas só veriam na próxima consulta. Em segundo plano; erro só vai para o log.
+fn announce(still: Option<&Still>, identity: &str) {
+    let Some(still) = still else {
+        return;
+    };
+    let request = crate::api::HTTP
+        .post(format!("{}/changed", still.url))
+        .query(&[("identity", identity)])
+        .bearer_auth(&still.secret);
+    RUNTIME.spawn(async move {
+        if let Err(error) = request.send().await.and_then(|r| r.error_for_status()) {
+            log::warn!("aviso de mudança na sala: {error}");
+        }
+    });
 }
 
 /// O atributo LiveKit em que cada um diz de quem é a tela que está assistindo.
@@ -896,6 +913,8 @@ impl Engine {
         }
         let mut background = JoinSet::new();
         let me = room.local_participant();
+        let still = self.still.clone();
+        let mut was_deafened = told.borrow().1;
         background.spawn(async move {
             while told.changed().await.is_ok() {
                 let (identity, deafened) = told.borrow_and_update().clone();
@@ -908,6 +927,9 @@ impl Engine {
                 ]);
                 if let Err(error) = me.set_attributes(attributes).await {
                     log::warn!("atributos da sala: {error}");
+                } else if deafened != was_deafened {
+                    was_deafened = deafened;
+                    announce(still.as_ref(), &me.identity().to_string());
                 }
             }
         });
@@ -1047,11 +1069,24 @@ impl Engine {
             Command::Share(share) => self.share(room, share, media).await,
             Command::Repick => self.repick(media),
             Command::StopShare => self.stop_share(room).await,
-            Command::Camera(on) => self.set_camera(room, on, media).await,
+            Command::Camera(on) => {
+                self.set_camera(room, on, media).await;
+                announce(
+                    self.still.as_ref(),
+                    &room.local_participant().identity().to_string(),
+                );
+            }
             Command::ChooseCamera(id) => self.choose_camera(id, media),
             command => {
+                let muting = matches!(command, Command::Muted(_));
                 self.apply(command);
                 self.reconcile(room);
+                if muting {
+                    announce(
+                        self.still.as_ref(),
+                        &room.local_participant().identity().to_string(),
+                    );
+                }
             }
         }
     }

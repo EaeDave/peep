@@ -48,20 +48,22 @@ type LiveKit interface {
 }
 
 type Server struct {
-	cfg      Config
-	store    *rooms.Store
-	lk       LiveKit
-	rl       *limiter
-	loginRL  *limiter
-	discord  discordEvents
-	chat     *chat.Store
-	chatRL   *limiter
-	previews *previews
-	events   *events
+	cfg     Config
+	store   *rooms.Store
+	lk      LiveKit
+	rl      *limiter
+	loginRL *limiter
+	discord discordEvents
+	chat    *chat.Store
+	chatRL  *limiter
+	// changedRL caps POST /rooms/{code}/changed per room+identity (a burst of 5, then ~1 per 300 ms).
+	changedRL *limiter
+	previews  *previews
+	events    *events
 }
 
 func New(cfg Config, store *rooms.Store, lk LiveKit, chats *chat.Store) *Server {
-	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), previews: &previews{m: map[stillKey]still{}}, events: newEvents()}
+	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), changedRL: newLimiter(5, 1500*time.Millisecond), previews: &previews{m: map[stillKey]still{}}, events: newEvents()}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -74,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /rooms/{code}/join", s.roomAuth(s.joinRoom))
 	mux.Handle("GET /rooms/{code}", s.roomAuth(s.getRoom))
 	mux.Handle("POST /rooms/{code}/stats", s.roomAuth(s.roomStats))
+	mux.Handle("POST /rooms/{code}/changed", s.roomAuth(s.roomChanged))
 	mux.Handle("GET /rooms/{code}/messages", s.roomAuth(s.chatHistory))
 	mux.Handle("POST /rooms/{code}/messages", s.roomAuth(s.chatPost))
 	mux.Handle("POST /rooms/{code}/files", s.roomAuth(s.chatUpload))
@@ -303,6 +306,7 @@ func (s *Server) SweepLoop(ctx context.Context, every time.Duration) {
 		s.rl.prune(time.Now())
 		s.loginRL.prune(time.Now())
 		s.chatRL.prune(time.Now())
+		s.changedRL.prune(time.Now())
 		s.sweep(ctx)
 	}
 }
@@ -386,7 +390,7 @@ func (s *Server) rateLimit(h http.Handler) http.Handler {
 			l = s.chatRL // clients poll the list every 5 s and hold the event stream; that must not eat the join/create budget
 		case strings.HasSuffix(p, "/messages") || strings.HasSuffix(p, "/files"):
 			l = s.chatRL // chatting needs more than the join/create budget
-		case strings.Contains(p, "/preview"):
+		case strings.Contains(p, "/preview") || strings.HasSuffix(p, "/changed"):
 			l = s.chatRL // a still a minute per streamer, fetched by everyone outside the room
 		default:
 			l = s.rl
