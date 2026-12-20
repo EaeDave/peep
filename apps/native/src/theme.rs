@@ -82,7 +82,10 @@ pub const RADIUS_TILE: Pixels = px(14.);
 
 // Avatares.
 pub const AVATAR_ROW: Pixels = px(22.);
+/// O chat e os cartões do Início.
+pub const AVATAR_LIST: Pixels = px(28.);
 pub const AVATAR_USER: Pixels = px(32.);
+/// O cartão da pessoa.
 pub const AVATAR_CARD: Pixels = px(40.);
 /// A prévia da primeira abertura e do perfil.
 pub const AVATAR_HERO: Pixels = px(72.);

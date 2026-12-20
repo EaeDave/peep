@@ -382,7 +382,7 @@ impl Peep {
                         .pl_2()
                         .when(!fixed, |label| label.mt_3())
                         .child(theme::section_label(section))
-                        .when(!fixed, |label| label.child(self.create_button(cx)));
+                        .when(!fixed, |label| label.child(self.new_room_button(cx)));
                     list = list.child(label).children(blocks);
                 }
                 list.into_any_element()
@@ -477,7 +477,7 @@ impl Peep {
                             h_flex()
                                 .justify_center()
                                 .pb_1()
-                                .child(self.create_button(cx)),
+                                .child(self.new_room_button(cx)),
                         )
                     })
                     .child(rooms),
@@ -488,7 +488,7 @@ impl Peep {
             .child(self.user(rail, window, cx))
     }
 
-    fn create_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn new_room_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         Button::new("criar-sala")
             .active(theme::sink)
             .ghost()

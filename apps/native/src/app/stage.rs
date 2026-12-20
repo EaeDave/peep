@@ -20,7 +20,6 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, rgb, size,
 };
 
-use super::home::people_count;
 use super::{
     Active, Back, Face, Peep, ToggleCameras, ToggleFullscreen, ToggleSidebar, avatar, column,
     column_cameras, faces, live_badge, my_column_camera, people, tint,
@@ -326,7 +325,10 @@ impl Peep {
                     .flex_shrink_0()
                     .text_size(theme::TEXT_SECONDARY)
                     .text_color(muted)
-                    .child(people_count(people(&faces(&snapshot.members))))
+                    .child(match people(&faces(&snapshot.members)) {
+                        1 => "1 pessoa".to_owned(),
+                        count => format!("{count} pessoas"),
+                    })
             }))
             .child(div().flex_1())
             .children(self.update_ready_button(cx))
