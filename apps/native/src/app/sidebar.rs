@@ -577,7 +577,16 @@ impl Peep {
         for (face, shown) in arriving(key, faces, |face| face.identity.to_string(), window, cx) {
             let thumb = (open.is_none() && face.screen)
                 .then(|| self.thumb(&room.code, &face, cx))
-                .flatten();
+                .flatten()
+                .map(|thumb| {
+                    div()
+                        .opacity(shown.progress)
+                        .when(!shown.present, |thumb| {
+                            thumb.h(THUMB.height * shown.progress).overflow_hidden()
+                        })
+                        .child(thumb)
+                        .into_any_element()
+                });
             people.push(self.person(&face, shown, open, window, cx));
             people.extend(thumb);
         }

@@ -189,35 +189,54 @@ pub struct Ping {
     pub loss: f32,
 }
 
-/// Contadores de pacotes recebidos, somados de todas as trilhas: a perda é a diferença entre
-/// duas medidas.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Packets {
-    lost: i64,
-    received: u64,
-}
+/// Pacotes perdidos e recebidos de cada trilha recebida (pelo ssrc): a perda é a diferença entre
+/// duas medidas, só das trilhas presentes nas duas.
+type Packets = HashMap<u32, (i64, u64)>;
 
-/// O ping a partir das estatísticas do WebRTC: a ida e volta do par de candidatos escolhido e a
-/// perda desde `before`. `None` enquanto o par ainda não mediu nada.
-fn ping<'a>(stats: impl Iterator<Item = &'a RtcStats>, before: Packets) -> (Option<Ping>, Packets) {
+/// O ping a partir das estatísticas do WebRTC: a ida e volta do par de candidatos que cada
+/// transporte escolheu e a perda desde `before`. `None` enquanto o par ainda não mediu nada.
+fn ping<'a>(
+    stats: impl Iterator<Item = &'a RtcStats> + Clone,
+    before: &Packets,
+) -> (Option<Ping>, Packets) {
+    let selected: Vec<&str> = stats
+        .clone()
+        .filter_map(|stat| match stat {
+            RtcStats::Transport(transport) => {
+                Some(transport.transport.selected_candidate_pair_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     let mut rtt = None;
-    let mut now = Packets::default();
+    let mut now = Packets::new();
     for stat in stats {
         match stat {
             RtcStats::CandidatePair(pair)
-                if pair.candidate_pair.nominated && pair.candidate_pair.responses_received > 0 =>
+                if selected.contains(&pair.rtc.id.as_str())
+                    && pair.candidate_pair.responses_received > 0 =>
             {
                 rtt.get_or_insert(pair.candidate_pair.current_round_trip_time);
             }
             RtcStats::InboundRtp(inbound) => {
-                now.lost += inbound.received.packets_lost.max(0);
-                now.received += inbound.received.packets_received;
+                now.insert(
+                    inbound.stream.ssrc,
+                    (
+                        inbound.received.packets_lost.max(0),
+                        inbound.received.packets_received,
+                    ),
+                );
             }
             _ => {}
         }
     }
-    let lost = (now.lost - before.lost).max(0) as f64;
-    let received = now.received.saturating_sub(before.received) as f64;
+    let (mut lost, mut received) = (0.0, 0.0);
+    for (ssrc, (now_lost, now_received)) in &now {
+        if let Some((was_lost, was_received)) = before.get(ssrc) {
+            lost += (now_lost - was_lost).max(0) as f64;
+            received += now_received.saturating_sub(*was_received) as f64;
+        }
+    }
     let loss = if lost + received > 0.0 {
         (lost / (lost + received)) as f32
     } else {
@@ -1063,7 +1082,7 @@ impl Engine {
         let mut beat = tokio::time::interval(Duration::from_millis(10));
         let mut measure = tokio::time::interval(PING_EVERY);
         measure.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut packets = Packets::default();
+        let mut packets = Packets::new();
         loop {
             tokio::select! {
                 command = commands.recv() => {
@@ -1154,10 +1173,10 @@ impl Engine {
                 _ = measure.tick() => {
                     if let Ok(stats) = room.get_stats().await {
                         let all = stats.subscriber_stats.iter().chain(&stats.publisher_stats);
-                        let (now, counted) = ping(all, packets);
+                        let (now, counted) = ping(all, &packets);
                         packets = counted;
                         self.state.send_if_modified(|snapshot| {
-                            let changed = now.is_some() && snapshot.ping != now;
+                            let changed = snapshot.ping != now;
                             if changed {
                                 snapshot.ping = now;
                             }
@@ -1452,41 +1471,52 @@ mod tests {
 
     #[test]
     fn ping_is_the_chosen_pair_round_trip_and_the_loss_since_the_last_measure() {
-        use livekit::webrtc::stats::{CandidatePairStats, InboundRtpStats};
-        let mut pair = CandidatePairStats::default();
-        pair.candidate_pair.nominated = true;
-        pair.candidate_pair.current_round_trip_time = 0.0384;
-        pair.candidate_pair.responses_received = 3;
-        // Um par de reserva, não escolhido, não conta.
-        let mut spare = CandidatePairStats::default();
-        spare.candidate_pair.current_round_trip_time = 0.5;
-        let inbound = |lost, received| {
+        use livekit::webrtc::stats::{CandidatePairStats, InboundRtpStats, TransportStats};
+        let pair = |id: &str, rtt, responses| {
+            let mut pair = CandidatePairStats::default();
+            pair.rtc.id = id.to_owned();
+            pair.candidate_pair.current_round_trip_time = rtt;
+            pair.candidate_pair.responses_received = responses;
+            RtcStats::CandidatePair(pair)
+        };
+        let mut transport = TransportStats::default();
+        transport.transport.selected_candidate_pair_id = "escolhido".to_owned();
+        let transport = RtcStats::Transport(transport);
+        let inbound = |ssrc, lost, received| {
             let mut stats = InboundRtpStats::default();
+            stats.stream.ssrc = ssrc;
             stats.received.packets_lost = lost;
             stats.received.packets_received = received;
             RtcStats::InboundRtp(stats)
         };
+        // Um par de reserva, não escolhido, não conta; sem medida anterior, a perda é 0.
         let first = [
-            RtcStats::CandidatePair(spare),
-            RtcStats::CandidatePair(pair.clone()),
-            inbound(10, 990),
+            transport.clone(),
+            pair("reserva", 0.5, 9),
+            pair("escolhido", 0.0384, 3),
+            inbound(1, 10, 990),
+            inbound(2, 0, 500),
         ];
-        let (now, counted) = ping(first.iter(), Packets::default());
-        assert_eq!(now, Some(Ping { ms: 38, loss: 0.01 }));
-        // Na medida seguinte só conta o que mudou: 0 perdidos em mais 1000.
-        let second = [RtcStats::CandidatePair(pair), inbound(10, 1990)];
+        let (now, counted) = ping(first.iter(), &Packets::new());
+        assert_eq!(now, Some(Ping { ms: 38, loss: 0.0 }));
+        // Na medida seguinte só conta o que mudou: 10 perdidos em mais 1000. A trilha 2 saiu e
+        // não vira perda.
+        let second = [
+            transport.clone(),
+            pair("escolhido", 0.0384, 4),
+            inbound(1, 20, 1980),
+        ];
         assert_eq!(
-            ping(second.iter(), counted).0,
-            Some(Ping { ms: 38, loss: 0.0 })
+            ping(second.iter(), &counted).0,
+            Some(Ping { ms: 38, loss: 0.01 })
         );
         // Antes de o par medir, nada.
-        assert_eq!(ping([inbound(0, 5)].iter(), Packets::default()).0, None);
+        let unmeasured = [transport.clone(), pair("escolhido", 0.0, 0)];
+        assert_eq!(ping(unmeasured.iter(), &Packets::new()).0, None);
         // No mesmo computador a ida e volta arredonda para 0 e ainda é medida.
-        let mut local = CandidatePairStats::default();
-        local.candidate_pair.nominated = true;
-        local.candidate_pair.responses_received = 1;
+        let local = [transport, pair("escolhido", 0.0, 1)];
         assert_eq!(
-            ping([RtcStats::CandidatePair(local)].iter(), Packets::default()).0,
+            ping(local.iter(), &Packets::new()).0,
             Some(Ping { ms: 0, loss: 0.0 })
         );
     }

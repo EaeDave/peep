@@ -320,16 +320,21 @@ impl Peep {
                     .font_bold()
                     .child(room.label.clone()),
             )
-            .children(room.snapshot.as_ref().map(|snapshot| {
-                div()
-                    .flex_shrink_0()
-                    .text_size(theme::TEXT_SECONDARY)
-                    .text_color(muted)
-                    .child(match people(&faces(&snapshot.members)) {
-                        1 => "1 pessoa".to_owned(),
-                        count => format!("{count} pessoas"),
-                    })
-            }))
+            .children(
+                room.snapshot
+                    .as_ref()
+                    .filter(|snapshot| snapshot.link != Link::Connecting)
+                    .map(|snapshot| {
+                        div()
+                            .flex_shrink_0()
+                            .text_size(theme::TEXT_SECONDARY)
+                            .text_color(muted)
+                            .child(match people(&faces(&snapshot.members)) {
+                                1 => "1 pessoa".to_owned(),
+                                count => format!("{count} pessoas"),
+                            })
+                    }),
+            )
             .child(div().flex_1())
             .children(self.update_ready_button(cx))
             .child(
