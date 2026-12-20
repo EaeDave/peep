@@ -6,25 +6,21 @@ import (
 	"time"
 )
 
-// Caps on open GET /rooms/events streams: each holds a goroutine and a socket.
-const (
-	eventsPerIP = 8
-	eventsTotal = 500
-)
-
 // events tells every open GET /rooms/events stream that the room list changed.
 // No data travels: the apps fetch GET /rooms, which already hides private rooms.
 type events struct {
 	mu      sync.Mutex
-	subs    map[chan struct{}]string // stream -> client IP
-	perIP   map[string]int
+	subs    map[chan struct{}]struct{}
 	pending bool
+	// max caps open streams (each holds a goroutine and a socket). No per-IP cap:
+	// behind Cloudflare a whole city can share one edge address, and the key is required anyway.
+	max int
 	// coalesce joins a burst of signals (a webhook per track) into one event.
 	coalesce, ping time.Duration
 }
 
 func newEvents() *events {
-	return &events{subs: map[chan struct{}]string{}, perIP: map[string]int{}, coalesce: 200 * time.Millisecond, ping: 25 * time.Second}
+	return &events{subs: map[chan struct{}]struct{}{}, max: 500, coalesce: 200 * time.Millisecond, ping: 25 * time.Second}
 }
 
 // signal schedules one "changed" for every stream within the coalesce window.
@@ -48,32 +44,27 @@ func (e *events) signal() {
 	})
 }
 
-func (e *events) subscribe(ip string) (chan struct{}, bool) {
+func (e *events) subscribe() (chan struct{}, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if len(e.subs) >= eventsTotal || e.perIP[ip] >= eventsPerIP {
+	if len(e.subs) >= e.max {
 		return nil, false
 	}
 	ch := make(chan struct{}, 1)
-	e.subs[ch] = ip
-	e.perIP[ip]++
+	e.subs[ch] = struct{}{}
 	return ch, true
 }
 
 func (e *events) unsubscribe(ch chan struct{}) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	ip := e.subs[ch]
 	delete(e.subs, ch)
-	if e.perIP[ip]--; e.perIP[ip] <= 0 {
-		delete(e.perIP, ip)
-	}
 }
 
 // roomEvents streams "event: changed" whenever the room list changes, plus a
 // ": ping" comment every 25 s so proxies (Cloudflare cuts at 100 s) keep it open.
 func (s *Server) roomEvents(w http.ResponseWriter, r *http.Request) {
-	ch, ok := s.events.subscribe(clientIP(r))
+	ch, ok := s.events.subscribe()
 	if !ok {
 		writeErr(w, http.StatusTooManyRequests, "too many event streams")
 		return

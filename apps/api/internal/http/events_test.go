@@ -105,13 +105,14 @@ func TestRoomEventsPing(t *testing.T) {
 	}
 }
 
-// One address holds at most eventsPerIP streams; closing one frees its slot.
-func TestRoomEventsPerIPCap(t *testing.T) {
+// At most events.max streams stay open; closing one frees its slot.
+func TestRoomEventsCap(t *testing.T) {
 	srv := New(Config{InviteSecret: "inv"}, newStore(t), &fakeLK{}, nil)
+	srv.events.max = 3
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close) // after the streams close: Close waits for active requests
 	var first *http.Response
-	for i := range eventsPerIP {
+	for i := range srv.events.max {
 		res, _ := openEvents(t, ts.URL)
 		if res.StatusCode != 200 {
 			t.Fatalf("stream %d: %d", i, res.StatusCode)

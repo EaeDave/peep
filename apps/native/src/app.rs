@@ -596,6 +596,7 @@ impl Peep {
             let mut changed = api::room_events(base.clone(), secret.clone());
             loop {
                 let mut answer = api::rooms(base.clone(), secret.clone()).await;
+                let failed = answer.is_err();
                 let alive = this.update(cx, |this, cx| {
                     if let Ok(server) = &mut answer {
                         // A que o servidor já não lista não precisa mais ser escondida.
@@ -649,8 +650,9 @@ impl Peep {
                 }
                 let timer = cx.background_executor().timer(Duration::from_secs(5));
                 let woken = async {
-                    // Stream encerrado: só o timer acorda, sem girar em falso.
-                    if changed.recv().await.is_none() {
+                    // Stream encerrado: só o timer acorda, sem girar em falso. Depois de uma
+                    // falha também: um aviso logo em seguida gastaria a tolerância do is_blip.
+                    if failed || changed.recv().await.is_none() {
                         std::future::pending::<()>().await;
                     }
                 };
