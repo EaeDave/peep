@@ -1,6 +1,7 @@
 //! Conectar a um servidor: endereço, chave e nome. Testa a chave antes de aceitar.
 //!
-//! Quem entra por link sem nome salvo vê só o nome: o link já é a entrada.
+//! Quem entra por link sem nome salvo vê só o nome: o link já é a entrada. Um link de servidor
+//! ainda não conectado abre este formulário com o endereço dele: o link só vale com a chave.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -31,6 +32,8 @@ pub struct Connect {
     testing: Option<Task<()>>,
     /// Só o nome, para entrar por link: o título diz onde ("Entrar em <servidor>").
     only_name: Option<String>,
+    /// Aviso embaixo do título: por que conectar agora.
+    notice: Option<String>,
     /// Há para onde voltar: mostra Cancelar.
     back: bool,
     _subscriptions: [Subscription; 3],
@@ -42,6 +45,7 @@ impl Connect {
     pub fn new(
         saved: &Config,
         only_name: Option<String>,
+        notice: Option<String>,
         back: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -86,6 +90,7 @@ impl Connect {
             error: None,
             testing: None,
             only_name,
+            notice,
             back,
             _subscriptions: subscriptions,
         }
@@ -170,6 +175,14 @@ impl Render for Connect {
                         .unwrap_or_else(|| "Conectar a um servidor".into()),
                 ),
             )
+            .when_some(self.notice.clone(), |form, notice| {
+                form.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme.muted_foreground)
+                        .child(notice),
+                )
+            })
             .when(self.only_name.is_none(), |form| {
                 form.child(field("Endereço", &self.address))
                     .child(field("Chave de acesso", &self.key))

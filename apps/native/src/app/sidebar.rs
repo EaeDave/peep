@@ -280,13 +280,12 @@ impl Peep {
             .w_full()
             .h(BAR - px(1.))
             .rounded_none();
-        let guest = self.is_guest();
         let saved: Vec<_> = self
             .config
             .servers
             .iter()
             .map(|saved| {
-                let current = !guest && self.config.is_current(&saved.api_url);
+                let current = self.config.is_current(&saved.api_url);
                 (saved.api_url.clone(), saved.label().to_string(), current)
             })
             .collect();
@@ -322,15 +321,12 @@ impl Peep {
                     this.open_connect(window, cx)
                 }))
         };
-        // O convidado não cria salas: só tem a do link.
-        let create = (!guest).then(|| {
-            Button::new("criar-sala")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(IconName::Plus))
-                .tooltip("Criar sala")
-                .dropdown_menu(self.create_menu(cx))
-        });
+        let create = Button::new("criar-sala")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Plus))
+            .tooltip("Criar sala")
+            .dropdown_menu(self.create_menu(cx));
         v_flex()
             .w(if rail { RAIL } else { SIDEBAR })
             .h_full()
@@ -366,7 +362,7 @@ impl Peep {
                     .overflow_y_scroll()
                     .p_2()
                     .child(if rail {
-                        h_flex().justify_center().pb_1().children(create)
+                        h_flex().justify_center().pb_1().child(create)
                     } else {
                         h_flex()
                             .justify_between()
@@ -376,7 +372,7 @@ impl Peep {
                             .font_semibold()
                             .text_color(muted)
                             .child("Salas")
-                            .children(create)
+                            .child(create)
                     })
                     .child(rooms),
             )

@@ -153,19 +153,16 @@ impl Peep {
                             .font_semibold()
                             .child("Início"),
                     )
-                    // O convidado não cria salas: só tem a do link.
-                    .when(!self.is_guest(), |bar| {
-                        bar.child(
-                            Button::new("criar")
-                                .primary()
-                                .label("Criar sala")
-                                .dropdown_caret(true)
-                                .dropdown_menu_with_anchor(
-                                    gpui_kit::Anchor::TopRight,
-                                    self.create_menu(cx),
-                                ),
-                        )
-                    }),
+                    .child(
+                        Button::new("criar")
+                            .primary()
+                            .label("Criar sala")
+                            .dropdown_caret(true)
+                            .dropdown_menu_with_anchor(
+                                gpui_kit::Anchor::TopRight,
+                                self.create_menu(cx),
+                            ),
+                    ),
             )
             .child(
                 div()

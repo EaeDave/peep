@@ -1,4 +1,4 @@
-//! O link de uma sala privada, nas duas formas: a do site (`{site}/s/{link}`), que a pessoa
+//! O link de uma sala, nas duas formas: a do site (`{site}/s/{link}`), que a pessoa
 //! compartilha, e a que o site abre no app (`peep://s/{link}?api=...&web=...`).
 
 #[derive(Clone, Debug, PartialEq, Eq)]
