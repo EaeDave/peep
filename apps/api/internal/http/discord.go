@@ -67,6 +67,13 @@ func (s *Server) livekitWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	// A private room's code must never reach Discord: nothing about it is posted.
 	private := parseMeta(event.GetRoom().GetMetadata()).Private || s.store.IsPrivate(code)
+	switch event.Event {
+	case "participant_joined", "participant_left", "participant_connection_aborted", "track_published", "track_unpublished", "room_started", "room_finished":
+		// Private rooms and the bot are not listed: their comings and goings change nothing.
+		if !private && event.GetParticipant().GetIdentity() != token.MusicIdentity {
+			s.events.signal()
+		}
+	}
 	var text string
 	switch event.Event {
 	case "participant_joined", "participant_left":

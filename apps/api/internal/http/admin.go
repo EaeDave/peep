@@ -215,6 +215,7 @@ func (s *Server) adminCreateFixed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("admin created fixed room", "code", f.Code, "name", f.Name, "ip", clientIP(r))
+	s.events.signal()
 	writeJSON(w, http.StatusCreated, map[string]string{"code": f.Code, "name": f.Name})
 }
 
@@ -246,6 +247,7 @@ func (s *Server) adminRenameFixed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("admin renamed fixed room", "code", f.Code, "name", f.Name, "ip", clientIP(r))
+	s.events.signal()
 	writeJSON(w, http.StatusOK, map[string]string{"code": f.Code, "name": f.Name})
 }
 
@@ -294,6 +296,7 @@ func (s *Server) adminClose(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("admin: delete room", "code", code, "err", err)
 	}
 	slog.Info("admin closed room", "code", code, "ip", clientIP(r))
+	s.events.signal()
 	w.WriteHeader(http.StatusNoContent)
 }
 

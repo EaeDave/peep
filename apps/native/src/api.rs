@@ -243,11 +243,102 @@ pub async fn still(
     RUNTIME.spawn(answer).await.unwrap_or(Err(Error::Offline))
 }
 
+/// Avisos de que a lista de salas mudou (`GET /rooms/events`): cada `()` pede um `rooms` na
+/// hora. O stream reconecta sozinho (1 s dobrando até 30 s) e acaba quando o receptor cai.
+pub fn room_events(base: String, secret: String) -> tokio::sync::mpsc::Receiver<()> {
+    let (changed, receiver) = tokio::sync::mpsc::channel(1);
+    let closed = changed.clone();
+    let stream = async move {
+        use futures::StreamExt as _;
+        // Sem o timeout total do HTTP, que cortaria o stream; o ping de 25 s mostra se ele vive.
+        let Ok(client) = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+        else {
+            return;
+        };
+        let mut wait = Duration::from_secs(1);
+        loop {
+            let request = client
+                .get(format!("{base}/rooms/events"))
+                .bearer_auth(&secret)
+                .send();
+            // Servidor que aceita e não responde cai na espera crescente, como os outros erros.
+            let response = tokio::time::timeout(Duration::from_secs(15), request).await;
+            if let Ok(Ok(response)) = response.map(|sent| sent.and_then(|r| r.error_for_status())) {
+                // Um aviso perdido enquanto desconectado: a lista confere na volta.
+                let _ = changed.try_send(());
+                let mut body = response.bytes_stream();
+                let mut lines = Lines::default();
+                while let Ok(Some(Ok(chunk))) =
+                    tokio::time::timeout(Duration::from_secs(60), body.next()).await
+                {
+                    // Só um stream que já mandou algo (até o ping) volta a esperar 1 s.
+                    wait = Duration::from_secs(1);
+                    if lines.changed(&chunk) {
+                        let _ = changed.try_send(()); // cheio: um aviso já espera
+                    }
+                }
+            }
+            // Até 1 s a mais, ao acaso (chaves aleatórias do RandomState): depois de um deploy
+            // os apps não voltam todos juntos.
+            let jitter = std::hash::BuildHasher::build_hasher(&std::hash::RandomState::new());
+            let jitter = std::hash::Hasher::finish(&jitter) % 1000;
+            tokio::time::sleep(wait + Duration::from_millis(jitter)).await;
+            wait = (wait * 2).min(Duration::from_secs(30));
+        }
+    };
+    RUNTIME.spawn(async move {
+        tokio::select! {
+            () = closed.closed() => {}
+            () = stream => {}
+        }
+    });
+    receiver
+}
+
+/// Junta os pedaços do stream em linhas e acha os `event: changed`.
+#[derive(Default)]
+struct Lines(Vec<u8>);
+
+impl Lines {
+    /// Se este pedaço completou algum `event: changed`.
+    fn changed(&mut self, chunk: &[u8]) -> bool {
+        self.0.extend_from_slice(chunk);
+        let mut changed = false;
+        while let Some(end) = self.0.iter().position(|&byte| byte == b'\n') {
+            let line = &self.0[..end];
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            changed |= line
+                .strip_prefix(b"event:")
+                .map(|value| value.strip_prefix(b" ").unwrap_or(value))
+                == Some(&b"changed"[..]);
+            self.0.drain(..=end);
+        }
+        // Linha sem fim não é da room-api: não cresce sem limite.
+        if self.0.len() > 4096 {
+            self.0.clear();
+        }
+        changed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Read as _, Write as _};
 
     use super::*;
+
+    #[test]
+    fn event_lines_split_across_chunks() {
+        let mut lines = Lines::default();
+        assert!(!lines.changed(b": ping\n\nevent: cha"));
+        assert!(lines.changed(b"nged\r\ndata:\n\n"));
+        assert!(!lines.changed(b"event: changedx\n\n: ping\n\n"));
+        assert!(!lines.changed(b"event:"));
+        assert!(lines.changed(b"changed\n"));
+        assert!(!lines.changed(b"data: event: changed\n"));
+    }
 
     /// Sobe um servidor que responde `response` a uma requisição e devolve o endereço dele e o
     /// que recebeu.
