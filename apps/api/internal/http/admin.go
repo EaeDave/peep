@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/livekit/protocol/livekit"
 
@@ -99,6 +100,8 @@ type roomPerson struct {
 	Screen   bool      `json:"screen"`
 	// Deafened is the app's "ensurdecido" attribute: the person turned their sound off.
 	Deafened bool `json:"deafened,omitempty"`
+	// Emoji is the app's "emoji" attribute, drawn over the person's color in every app.
+	Emoji string `json:"emoji,omitempty"`
 	// Preview is when the latest still of the shared screen arrived; absent without one.
 	Preview string `json:"preview,omitempty"`
 }
@@ -153,7 +156,7 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 			if p.Identity == token.MusicIdentity {
 				continue // a bot, not a person: never listed nor counted
 			}
-			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC(), Deafened: p.Attributes["ensurdecido"] == "1"}
+			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC(), Deafened: p.Attributes["ensurdecido"] == "1", Emoji: emoji(p.Attributes["emoji"])}
 			for _, t := range p.Tracks {
 				on := !t.Muted
 				switch t.Source {
@@ -170,7 +173,14 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 			}
 			people = append(people, rp)
 		}
-		sort.Slice(people, func(a, b int) bool { return people[a].JoinedAt.Before(people[b].JoinedAt) })
+		// Identity breaks ties (JoinedAt is in seconds): the apps name a temporary room after its
+		// first people, so the order must not flip between two lists.
+		sort.Slice(people, func(a, b int) bool {
+			if !people[a].JoinedAt.Equal(people[b].JoinedAt) {
+				return people[a].JoinedAt.Before(people[b].JoinedAt)
+			}
+			return people[a].Identity < people[b].Identity
+		})
 		out[i].People = people
 	}
 	live := make(map[string]bool, len(res.Rooms))
@@ -182,6 +192,19 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 	sort.Slice(temp, func(a, b int) bool { return temp[a].CreatedAt.Before(temp[b].CreatedAt) })
 	return out, nil
 }
+
+// emoji passes on what a participant set as its emoji, dropped when it is too
+// long to be one: any participant writes its own attributes.
+func emoji(attr string) string {
+	attr = strings.TrimSpace(attr)
+	if utf8.RuneCountInString(attr) > maxEmojiRunes {
+		return ""
+	}
+	return attr
+}
+
+// maxEmojiRunes fits the longest emoji sequences (families, flags with tags).
+const maxEmojiRunes = 16
 
 // adminRooms lists the rooms with their creation and join times.
 func (s *Server) adminRooms(w http.ResponseWriter, r *http.Request) {

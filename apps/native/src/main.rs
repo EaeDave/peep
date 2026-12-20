@@ -11,6 +11,7 @@ mod link;
 mod music;
 mod notice;
 mod platform;
+mod profile;
 mod room;
 mod theme;
 mod update;

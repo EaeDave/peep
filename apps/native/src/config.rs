@@ -53,7 +53,10 @@ pub struct Config {
     pub invite_secret: String,
     /// Todos os servidores salvos, o atual entre eles.
     pub servers: Vec<Server>,
+    /// Como a galera me vê: não há conta, o nome e o emoji ficam só aqui.
     pub name: String,
+    /// Vazio sem emoji.
+    pub emoji: String,
     /// Microfone fechado ao entrar numa sala.
     pub muted: bool,
     /// Som desligado ao entrar numa sala.
@@ -127,6 +130,7 @@ impl Default for Config {
             invite_secret: String::new(),
             servers: Vec::new(),
             name: String::new(),
+            emoji: String::new(),
             muted: false,
             deafened: false,
             volumes: BTreeMap::new(),
@@ -231,8 +235,9 @@ impl Config {
         std::fs::rename(partial, path)
     }
 
+    /// Há um servidor para consultar. O nome a primeira abertura pede à parte.
     pub fn ready(&self) -> bool {
-        !self.api_url.is_empty() && !self.invite_secret.is_empty() && !self.name.is_empty()
+        !self.api_url.is_empty() && !self.invite_secret.is_empty()
     }
 
     /// O endereço sem o protocolo, para mostrar.

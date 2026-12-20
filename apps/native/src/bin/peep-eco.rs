@@ -179,6 +179,7 @@ async fn private(checks: &mut Checks) -> Result<()> {
         camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
+        emoji: String::new(),
     };
     let entry =
         |name: &str| api::invite(base.clone(), secret.clone(), link.clone(), name.to_owned());
@@ -903,6 +904,7 @@ async fn audience(
         camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
+        emoji: String::new(),
     };
     let duda = Session::start(join(code, "Duda").await?, options, tap().0);
     let mut duda_state = duda.snapshot();
@@ -937,6 +939,13 @@ async fn audience(
         deaf && hearing,
         "ensurdecido",
     );
+    // O emoji vai no mesmo pedido de atributos e não apaga os outros.
+    duda.set_emoji("🐸");
+    let emoji = until(ana_state, |s| {
+        named(s, "Duda").is_some_and(|duda| duda.emoji == "🐸") && viewers(s, &ana_id) == 2
+    })
+    .await;
+    checks.check("a Ana vê o emoji que a Duda escolhe", emoji, "emoji");
     drop(watching);
     drop(duda);
     let left = until(ana_state, |s| {
@@ -1128,6 +1137,7 @@ async fn share_on_arrival(
         camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
+        emoji: String::new(),
     };
     let edu = Session::start(join(code, "Edu").await?, options, tap().0);
     let mut edu_state = edu.snapshot();
@@ -1391,6 +1401,7 @@ async fn echo(checks: &mut Checks) -> Result<()> {
         camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
+        emoji: String::new(),
     };
     let ana = Session::start(join(&code, "Ana").await?, options(false, 440.0), tap().0);
     let mut ana_state = ana.snapshot();
@@ -1723,6 +1734,7 @@ async fn alone(checks: &mut Checks) -> Result<()> {
         camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
+        emoji: String::new(),
     };
     let session = Session::join(join(&code, "Sozinho").await?, options);
     let mut state = session.snapshot();
@@ -1762,10 +1774,12 @@ async fn alone(checks: &mut Checks) -> Result<()> {
 /// falando e calando em turnos, para conferir a janela. Cada uma assiste a tela de quem estiver
 /// transmitindo; digitar o nome dela (uma linha) desliga ou religa o assistir, `tela Nome`
 /// liga ou desliga a transmissão da tela de teste dela (com a miniatura) e `camera Nome`, a
-/// câmera de teste. Sai com Ctrl+C.
-async fn people(code: &str, names: &[String]) -> Result<()> {
+/// câmera de teste. `Nome:🦊` entra com esse emoji. Sai com Ctrl+C.
+async fn people(code: &str, people: &[String]) -> Result<()> {
     let mut sessions = Vec::new();
-    for (turn, name) in names.iter().enumerate() {
+    let mut names = Vec::new();
+    for (turn, person) in people.iter().enumerate() {
+        let (name, emoji) = person.split_once(':').unwrap_or((person, ""));
         let options = Options {
             muted: false,
             deafened: false,
@@ -1775,8 +1789,10 @@ async fn people(code: &str, names: &[String]) -> Result<()> {
             camera: None,
             volumes: HashMap::new(),
             stream_volumes: HashMap::new(),
+            emoji: emoji.to_owned(),
         };
         sessions.push(Session::start(join(code, name).await?, options, tap().0));
+        names.push(name.to_owned());
     }
     println!("gente na sala {code}: {}", names.join(", "));
     let (typing, mut typed) = mpsc::unbounded_channel::<String>();
@@ -1871,6 +1887,7 @@ async fn hear(code: &str) -> Result<()> {
         camera: None,
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
+        emoji: String::new(),
     };
     let (play, mut ear) = tap();
     let _session = Session::start(join(code, "Ouvinte").await?, options, play);

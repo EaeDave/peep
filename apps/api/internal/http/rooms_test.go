@@ -20,8 +20,8 @@ type listed struct {
 		Code, Name string
 		Fixed      bool
 		People     []struct {
-			Identity, Name      string
-			Mic, Camera, Screen bool
+			Identity, Name, Emoji string
+			Mic, Camera, Screen   bool
 		}
 	}
 }
@@ -52,8 +52,8 @@ func TestListRooms(t *testing.T) {
 		},
 		people: map[string][]*livekit.ParticipantInfo{
 			"GDN-K22": {
-				{Identity: "bia-2", Name: "Bia", JoinedAt: now.Unix(), Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, true), track(livekit.TrackSource_SCREEN_SHARE, false)}},
-				{Identity: "rafa-1", Name: "Rafa", JoinedAt: now.Add(-time.Minute).Unix(), Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, false), track(livekit.TrackSource_CAMERA, true)}},
+				{Identity: "bia-2", Name: "Bia", JoinedAt: now.Unix(), Attributes: map[string]string{"emoji": "🦊"}, Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, true), track(livekit.TrackSource_SCREEN_SHARE, false)}},
+				{Identity: "rafa-1", Name: "Rafa", JoinedAt: now.Add(-time.Minute).Unix(), Attributes: map[string]string{"emoji": strings.Repeat("x", 17)}, Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, false), track(livekit.TrackSource_CAMERA, true)}},
 			},
 			jogos.Code: {{Identity: "leo-3", Name: "Leo", JoinedAt: now.Unix()}},
 		},
@@ -96,10 +96,11 @@ func TestListRooms(t *testing.T) {
 	}
 	// Sorted by join time; muted mic/camera are off, a screen share is always on.
 	rafa, bia := got.Rooms[3].People[0], got.Rooms[3].People[1]
-	if rafa.Identity != "rafa-1" || rafa.Name != "Rafa" || !rafa.Mic || rafa.Camera || rafa.Screen {
+	// The emoji attribute travels with each person; text too long to be an emoji does not.
+	if rafa.Identity != "rafa-1" || rafa.Name != "Rafa" || !rafa.Mic || rafa.Camera || rafa.Screen || rafa.Emoji != "" {
 		t.Errorf("rafa: %+v", rafa)
 	}
-	if bia.Identity != "bia-2" || bia.Mic || bia.Camera || !bia.Screen {
+	if bia.Identity != "bia-2" || bia.Mic || bia.Camera || !bia.Screen || bia.Emoji != "🦊" {
 		t.Errorf("bia: %+v", bia)
 	}
 
@@ -116,6 +117,33 @@ func TestListRooms(t *testing.T) {
 	lk.down = true
 	if w := request(h, "GET", "/rooms", "inv", ""); w.Code != http.StatusBadGateway {
 		t.Errorf("livekit down: %d", w.Code)
+	}
+}
+
+// People who joined in the same second keep one order: the apps name a
+// temporary room after them.
+func TestListRoomsSameSecondOrder(t *testing.T) {
+	now := time.Now()
+	people := []*livekit.ParticipantInfo{
+		{Identity: "leo-1", Name: "Léo", JoinedAt: now.Unix()},
+		{Identity: "bia-2", Name: "Bia", JoinedAt: now.Unix()},
+		{Identity: "caio-3", Name: "Caio", JoinedAt: now.Unix()},
+	}
+	lk := &fakeLK{live: map[string]int64{"GDN-K22": now.Unix()}, people: map[string][]*livekit.ParticipantInfo{"GDN-K22": people}}
+	h := New(Config{APIKey: "k", APISecret: "secretsecretsecretsecretsecret12", InviteSecret: "inv"}, newStore(t), lk, nil).Handler()
+	for range 20 {
+		var got listed
+		if err := json.Unmarshal(request(h, "GET", "/rooms", "inv", "").Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, p := range got.Rooms[0].People {
+			names = append(names, p.Name)
+		}
+		if strings.Join(names, ",") != "Bia,Caio,Léo" {
+			t.Fatalf("order %v", names)
+		}
+		lk.people["GDN-K22"] = []*livekit.ParticipantInfo{people[2], people[0], people[1]}
 	}
 }
 

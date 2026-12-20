@@ -548,6 +548,7 @@ impl Peep {
                 Some(camera) => tile.child(camera.rounded(radius)),
                 None => tile.child(avatar(
                     &face.name,
+                    &face.emoji,
                     (size.height * 0.32).clamp(px(36.), px(96.)),
                 )),
             })
@@ -823,7 +824,7 @@ impl Peep {
                     .rounded_full()
                     .bg(tint(theme::SURFACE, 0.85))
                     .when_some(face.as_ref(), |chip, face| {
-                        chip.child(avatar(&face.name, theme::AVATAR_ROW))
+                        chip.child(avatar(&face.name, &face.emoji, theme::AVATAR_ROW))
                             .child(name_label(face.name.clone()))
                     })
                     .when(screen, |chip| {
