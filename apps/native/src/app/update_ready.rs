@@ -2,9 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, WindowExt as _, v_flex};
 use gpui_kit::{
     Context, Div, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
@@ -33,11 +31,7 @@ impl Peep {
             .bg(tint(theme::SPEAKING, 0.15))
             .hover(|style| style.bg(tint(theme::SPEAKING, 0.25)))
             .cursor_pointer()
-            .child(
-                Icon::new(IconName::Download)
-                    .small()
-                    .text_color(rgb(theme::SPEAKING)),
-            )
+            .child(Icon::new(IconName::Download).text_color(rgb(theme::SPEAKING)))
             .tooltip(move |window, cx| {
                 let detail = detail.clone();
                 Tooltip::element(move |_, cx| {
@@ -65,6 +59,7 @@ impl Peep {
             let peep = peep.clone();
             dialog
                 .confirm()
+                .width(px(320.))
                 .title("Reiniciar para atualizar?")
                 .description("Você sai da sala por alguns segundos e volta sozinho.")
                 .cancel_text("Depois")
