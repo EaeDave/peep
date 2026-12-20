@@ -155,6 +155,7 @@ impl Peep {
                             .font_bold()
                             .child("Início"),
                     )
+                    .children(self.update_ready_button(cx))
                     .child(
                         Button::new("criar")
                             .active(theme::sink)

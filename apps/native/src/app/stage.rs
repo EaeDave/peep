@@ -320,6 +320,7 @@ impl Peep {
                     .font_bold()
                     .child(room.label.clone()),
             )
+            .children(self.update_ready_button(cx))
             .child(
                 Button::new("convite")
                     .active(theme::sink)

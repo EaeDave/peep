@@ -29,10 +29,8 @@ use super::{
 };
 use crate::api::{self, Room, Server};
 use crate::music;
-use crate::notice;
 use crate::room::{Feed, Link};
 use crate::theme;
-use crate::update::{self, UpdateState};
 
 /// A miniatura embaixo de quem está ao vivo numa sala em que não estou.
 const THUMB: Size<Pixels> = Size {
@@ -800,35 +798,6 @@ impl Peep {
             .on_click(
                 cx.listener(|this, _, window, cx| this.open_settings(Section::Voice, window, cx)),
             );
-        let state = update::current();
-        let busy = matches!(state, UpdateState::Downloading | UpdateState::Ready);
-        let tip = match state {
-            UpdateState::Available(version) => Some(format!("Instalar o Peep {version}")),
-            UpdateState::Failed(error) => Some(format!("A atualização falhou: {error}")),
-            _ if busy => Some("Atualizando…".into()),
-            _ => None,
-        };
-        let updating = tip.map(|tip| {
-            let button = Button::new("atualizar")
-                .active(theme::sink)
-                .small()
-                .primary()
-                .loading(busy)
-                .tooltip(tip)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    // O app reabre ao atualizar, e isso derrubaria a sala.
-                    if this.room.is_some() {
-                        notice::warning("Saia da sala para atualizar", cx);
-                    } else {
-                        update::install();
-                    }
-                }));
-            if rail {
-                button.icon(IconName::Download)
-            } else {
-                button.label("Atualizar")
-            }
-        });
         let me = avatar(&self.config.name, theme::AVATAR_USER);
         let panel = div().flex().flex_shrink_0().border_t_1().border_color(line);
         if rail {
@@ -837,7 +806,6 @@ impl Peep {
                 .items_center()
                 .gap_1()
                 .py_2()
-                .children(updating)
                 .child(mic)
                 .child(sound)
                 .child(gear)
@@ -856,7 +824,6 @@ impl Peep {
                     .font_bold()
                     .child(SharedString::from(&self.config.name)),
             )
-            .children(updating)
             .child(mic)
             .child(sound)
             .child(gear)

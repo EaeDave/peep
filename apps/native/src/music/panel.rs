@@ -386,7 +386,7 @@ impl Music {
         let found = tools::ready();
         if found.is_none() {
             tools::prepare();
-            self.tell("Peep Music preparando", cx);
+            notice::warning("Peep Music preparando", cx);
         }
         found
     }

@@ -24,7 +24,6 @@ use super::video::Frames;
 use super::{CloseSettings, Peep, SETTINGS_CONTEXT};
 use crate::api;
 use crate::config::{Noise, normalize_url, sends_key_in_clear};
-use crate::notice;
 use crate::platform::{self, autostart};
 use crate::room::{self, CameraPreview, Feed, MicTest};
 use crate::theme;
@@ -793,35 +792,28 @@ impl Peep {
         let status: SharedString = match &state {
             UpdateState::Idle => "Esta é a versão mais nova".into(),
             UpdateState::Disabled => "Atualizada pelo instalador do sistema".into(),
-            UpdateState::Available(version) => format!("Peep {version} disponível").into(),
-            UpdateState::Downloading => "Baixando…".into(),
-            UpdateState::Ready => "Reabrindo…".into(),
+            UpdateState::Downloading(version) => format!("Baixando o Peep {version}…").into(),
+            UpdateState::Ready(version) => format!("Peep {version} pronta").into(),
             UpdateState::Failed(error) => format!("A atualização falhou: {error}").into(),
         };
         let button = match &state {
-            UpdateState::Available(_) => Some("Instalar"),
-            UpdateState::Failed(_) => Some("Tentar de novo"),
-            UpdateState::Downloading | UpdateState::Ready => Some("Instalar"),
-            UpdateState::Idle | UpdateState::Disabled => None,
-        }
-        .map(|label| {
-            let busy = matches!(state, UpdateState::Downloading | UpdateState::Ready);
-            Button::new("instalar")
-                .active(theme::sink)
-                .primary()
-                .small()
-                .label(label)
-                .loading(busy)
-                .disabled(busy)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    // O app reabre ao atualizar, e isso derrubaria a sala.
-                    if this.room.is_some() {
-                        notice::warning("Saia da sala para atualizar", cx);
-                    } else {
-                        update::install();
-                    }
-                }))
-        });
+            UpdateState::Ready(_) => Some(
+                Button::new("reiniciar")
+                    .active(theme::sink)
+                    .primary()
+                    .small()
+                    .label("Reiniciar")
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_restart(window, cx))),
+            ),
+            UpdateState::Idle | UpdateState::Failed(_) => Some(
+                Button::new("procurar")
+                    .active(theme::sink)
+                    .small()
+                    .label("Procurar")
+                    .on_click(|_, _, _| update::check_now()),
+            ),
+            UpdateState::Downloading(_) | UpdateState::Disabled => None,
+        };
         v_flex().gap_2().child(
             h_flex()
                 .min_h(theme::HEIGHT_XL)
