@@ -173,7 +173,7 @@ func (s *Service) command(w http.ResponseWriter, r *http.Request) {
 			if s.cache.has(c.VideoID) {
 				s.choose(c.Query, c.VideoID)
 			} else {
-				t.query = c.Query // learned only once the file checks out
+				t.Query = c.Query // learned only once the file checks out
 			}
 			need = s.enqueue(rm, t, now)
 		}

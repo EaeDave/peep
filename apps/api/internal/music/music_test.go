@@ -548,6 +548,9 @@ func TestWebMRefusesPiledPackets(t *testing.T) {
 	blk := func(rel int) []byte {
 		return ebml(idSimpleBlock, []byte{0x81, byte(rel >> 8), byte(rel), 0x80, 0xF8, 0xFF, 0xFE})
 	}
+	short := func(rel int) []byte { // CELT 2.5 ms
+		return ebml(idSimpleBlock, []byte{0x81, byte(rel >> 8), byte(rel), 0x80, 0x80, 0xFF, 0xFE})
+	}
 	cluster := func(tc uint64, blocks ...[]byte) []byte {
 		return ebml(idCluster, append([][]byte{ebml(idTimecode, num(tc))}, blocks...)...)
 	}
@@ -562,6 +565,8 @@ func TestWebMRefusesPiledPackets(t *testing.T) {
 		"back to back":       {cluster(0, blk(0), blk(20), blk(39)), true},
 		"one instant":        {cluster(0, blk(0), blk(0)), false},
 		"overlapping":        {cluster(0, blk(0), blk(10)), false},
+		"faster than time":   {cluster(0, short(0), short(1), short(2), short(3)), false},
+		"2.5 ms in order":    {cluster(0, short(0), short(2), short(5), short(7)), true},
 		"far past the limit": {cluster(1<<62, blk(0)), false},
 	} {
 		if _, err := parse(c.body); (err == nil) != c.ok {

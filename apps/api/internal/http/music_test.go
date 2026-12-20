@@ -61,6 +61,35 @@ func TestMusicInRoomAPI(t *testing.T) {
 	if w := request(h, "POST", "/rooms/"+code+"/messages", "inv", `{"name":"Peep Music","identity":"peep-music","text":"oi"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("a person posted as the Peep Music: %d", w.Code)
 	}
+	if w := request(h, "POST", "/rooms/"+code+"/messages", "inv", `{"name":"Peep Music","identity":"bia-1","text":"oi"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("a person posted with the Peep Music's name: %d", w.Code)
+	}
+
+	// The room's count leaves the bot out; a room not live has nobody.
+	var room struct{ Participants int }
+	w = request(h, "GET", "/rooms/"+code, "inv", "")
+	if json.Unmarshal(w.Body.Bytes(), &room); w.Code != 200 || room.Participants != 1 {
+		t.Fatalf("room: %d %s", w.Code, w.Body)
+	}
+	empty, _ := store.Create(time.Now())
+	w = request(h, "GET", "/rooms/"+empty, "inv", "")
+	if json.Unmarshal(w.Body.Bytes(), &room); w.Code != 200 || room.Participants != 0 {
+		t.Fatalf("empty room: %d %s", w.Code, w.Body)
+	}
+
+	// The Peep Music's lines skip the per-address limit; without its secret they don't.
+	for i := range 40 {
+		if w := request(h, "POST", "/internal/rooms/"+code+"/notice", "ms", `{"text":"linha"}`); w.Code != http.StatusCreated {
+			t.Fatalf("notice %d: %d", i, w.Code)
+		}
+	}
+	limited := false
+	for range 40 {
+		limited = limited || request(h, "POST", "/internal/rooms/"+code+"/notice", "wrong", `{"text":"x"}`).Code == http.StatusTooManyRequests
+	}
+	if !limited {
+		t.Fatal("notices without the secret are not rate limited")
+	}
 }
 
 // The Peep Music entering or leaving a room is not posted to Discord.

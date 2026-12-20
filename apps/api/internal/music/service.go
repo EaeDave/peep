@@ -78,9 +78,17 @@ type Track struct {
 	Identity    string    `json:"identity"`
 	Added       time.Time `json:"added"`
 
-	delayed bool   // next() played a later song because this one was not here: it goes first when it arrives
-	ready   bool   // the sweep saw it ready; not ready again (evicted, redownload) restarts its wait
-	query   string // the search it came from, remembered once its file checks out
+	// Saved with the room, left out of the state the apps get (see state).
+	Delayed bool   `json:"delayed,omitempty"` // next() played a later song because this one was not here: it goes first when it arrives
+	Query   string `json:"query,omitempty"`   // the search it came from, remembered once its file checks out
+
+	ready bool // the sweep saw it ready; not ready again (evicted, redownload) restarts its wait
+}
+
+// public is the track as the apps see it.
+func (t Track) public() Track {
+	t.Delayed, t.Query = false, ""
+	return t
 }
 
 // room is one room's music. The exported fields are what survives a restart.
@@ -276,7 +284,7 @@ func (s *Service) next(rm *room, now time.Time) {
 		}
 		if a := s.load(t.VideoID); a != nil {
 			for _, late := range rm.Queue[:i] {
-				late.delayed = true
+				late.Delayed = true
 			}
 			rm.Queue = slices.Delete(rm.Queue, i, i+1)
 			rm.Current, rm.audio = t, a
@@ -386,8 +394,8 @@ func (s *Service) arrived(id string, now time.Time) {
 		if i < 0 {
 			continue
 		}
-		if t := rm.Queue[i]; t.delayed {
-			t.delayed = false
+		if t := rm.Queue[i]; t.Delayed {
+			t.Delayed = false
 			rm.Queue = slices.Insert(slices.Delete(rm.Queue, i, i+1), 0, t)
 		}
 		if rm.Current == nil {
@@ -464,9 +472,9 @@ func (s *Service) uploading(identity string) (all, own int) {
 // chosen records the searches of every request for id, now that its file checked out.
 func (s *Service) chosen(id string) {
 	rec := func(t *Track) {
-		if t != nil && t.VideoID == id && t.query != "" {
-			s.choose(t.query, id)
-			t.query = ""
+		if t != nil && t.VideoID == id && t.Query != "" {
+			s.choose(t.Query, id)
+			t.Query = ""
 		}
 	}
 	for _, rm := range s.rooms {
@@ -702,10 +710,10 @@ func (s *Service) state(rm *room, now time.Time) state {
 		if rm.audio != nil && !rm.audio.complete() {
 			recv = rm.audio.received()
 		}
-		st.Current = &playing{Track: *t, PositionMs: s.pos(rm, now), AtMs: now.UnixMilli(), Paused: rm.Paused, ReceivedMs: recv}
+		st.Current = &playing{Track: t.public(), PositionMs: s.pos(rm, now), AtMs: now.UnixMilli(), Paused: rm.Paused, ReceivedMs: recv}
 	}
 	for _, t := range rm.Queue {
-		q := queued{Track: *t, Status: "waiting"}
+		q := queued{Track: t.public(), Status: "waiting"}
 		if s.ready(t.VideoID) {
 			q.Status = "ready"
 		}

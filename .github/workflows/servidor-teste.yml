@@ -15,7 +15,8 @@ permissions:
 
 concurrency:
   group: servidor-${{ github.ref }}
-  cancel-in-progress: true
+  # A main push redeploys: its check must finish even after a newer push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   api:

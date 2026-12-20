@@ -50,6 +50,7 @@ type parser struct {
 	scale   int64  // ns per timecode unit
 	cluster int64
 	frames  []frame
+	end     time.Duration // where the packets so far end on the timeline
 }
 
 // newParser expects about size bytes; the buffer grows past 1 MB only as data arrives.
@@ -169,11 +170,13 @@ func (p *parser) block(b []byte) error {
 		return errNotOpus
 	}
 	at := tc * p.scale / 1_000_000
-	// Each packet starts where the previous ends (2 ms of rounding allowed): a file can't
-	// pile packets on one instant and burst them out.
-	if k := len(p.frames); k > 0 && time.Duration(at-p.frames[k-1].at)*time.Millisecond < p.frames[k-1].dur-2*time.Millisecond {
+	// Each packet starts where the ones before end (2 ms of rounding allowed, not adding
+	// up): a file can't pile packets on one instant and burst them out.
+	start := time.Duration(at) * time.Millisecond
+	if len(p.frames) > 0 && start < p.end-2*time.Millisecond {
 		return errNotOpus
 	}
+	p.end = max(p.end, start) + dur
 	p.frames = append(p.frames, frame{at: at, dur: dur, data: data})
 	return nil
 }

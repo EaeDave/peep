@@ -35,7 +35,7 @@ func main() {
 		var err error
 		// The negated range also refuses NaN and Inf.
 		if gb, err = strconv.ParseFloat(v, 64); err != nil || !(gb > 0 && gb <= 1<<20) {
-			slog.Error("MUSIC_CACHE_GB must be a positive number", "value", v)
+			slog.Error("MUSIC_CACHE_GB must be a number above 0 and at most 1048576", "value", v)
 			os.Exit(1)
 		}
 	}
