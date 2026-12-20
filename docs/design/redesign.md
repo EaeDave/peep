@@ -4,7 +4,7 @@ Fonte de verdade visual (render com as fontes reais, abrir com read):
 - docs/design/sala.png (sala completa 1280x800; coordenadas exatas)
 - docs/design/inicio.png (Início, Primeira abertura; IGNORAR o painel Ctrl+K)
 - docs/design/spec.png (comparação de fontes)
-Fontes TTF (OFL, variáveis): apps/native/assets/fonts/ (Figtree e Geist Mono)
+Fontes TTF (OFL, pesos fixos): apps/native/assets/fonts/ (Figtree e Geist Mono)
 
 O dono quer o app "bem próximo do desenho". Ctrl+K e o campo "Ir para… Ctrl K" da lateral foram CORTADOS: não implementar.
 

@@ -2,7 +2,7 @@
 //! escreve cor, tamanho de texto, altura de controle, canto ou duração de animação.
 //!
 //! O rem da janela é 16 px (`font.size` do tema), então os atalhos do Tailwind caem na escala:
-//! `p_1`..`p_6` e `gap_1`..`gap_6` são 4, 8, 12, 16 e 24; `h_6`, `h_8`, `h_10` e `h_12` são as
+//! `p_1`..`p_6` e `gap_1`..`gap_6` são 4, 8, 12, 16, 20 e 24 (o 20 fora da escala); `h_6`, `h_8`, `h_10` e `h_12` são as
 //! alturas. O texto base (14) vem de [`TEXT`], posto na raiz da janela.
 
 use std::borrow::Cow;
