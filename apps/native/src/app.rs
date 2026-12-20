@@ -581,8 +581,9 @@ impl Peep {
             .is_some_and(|snapshot| snapshot.link != Link::Connecting)
     }
 
-    /// Consulta as salas a cada 5 s, como o admin faz. Trocar de servidor troca a consulta, e a
-    /// sala privada (do servidor anterior) sai da lateral.
+    /// Consulta as salas quando o servidor avisa que mudaram, e a cada 5 s como reserva. Trocar
+    /// de servidor troca a consulta (e o stream de avisos, que cai com ela), e a sala privada
+    /// (do servidor anterior) sai da lateral.
     pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
         let (base, secret) = (
             self.config.api_url.clone(),
@@ -592,8 +593,10 @@ impl Peep {
         self.server = None;
         self.server_name = self.config.host().to_string().into();
         self._poll = Some(cx.spawn(async move |this, cx| {
+            let mut changed = api::room_events(base.clone(), secret.clone());
             loop {
                 let mut answer = api::rooms(base.clone(), secret.clone()).await;
+                let failed = answer.is_err();
                 let alive = this.update(cx, |this, cx| {
                     if let Ok(server) = &mut answer {
                         // A que o servidor já não lista não precisa mais ser escondida.
@@ -645,7 +648,21 @@ impl Peep {
                 if alive.is_err() {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let timer = cx.background_executor().timer(Duration::from_secs(5));
+                if failed {
+                    // Depois de uma falha, só o timer: um aviso logo em seguida gastaria a
+                    // tolerância do is_blip. Os avisos da espera a próxima consulta já cobre.
+                    timer.await;
+                    while changed.try_recv().is_ok() {}
+                    continue;
+                }
+                let woken = async {
+                    // Stream encerrado: só o timer acorda, sem girar em falso.
+                    if changed.recv().await.is_none() {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                futures::future::select(std::pin::pin!(timer), std::pin::pin!(woken)).await;
             }
         }));
     }
