@@ -7,8 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, EventEmitter,
@@ -33,7 +32,6 @@ pub(super) fn choice(
     let primary = cx.theme().primary;
     Button::new(id)
         .outline()
-        .large()
         .label(label)
         .min_w(px(110.))
         .disabled(!enabled)
@@ -46,20 +44,13 @@ pub(super) fn choice(
 fn action(id: &'static str, text: &'static str) -> Stateful<Div> {
     div()
         .id(id)
+        .h(theme::HEIGHT_MD)
+        .flex()
+        .items_center()
         .px_2()
-        .py_1p5()
-        .rounded(px(6.))
+        .rounded(theme::RADIUS)
         .cursor_pointer()
-        .text_size(px(15.))
         .hover(|row| row.bg(rgb(theme::HOVER)))
-        .child(text)
-}
-
-pub(super) fn heading(text: &'static str, cx: &App) -> Div {
-    div()
-        .text_size(px(14.))
-        .font_semibold()
-        .text_color(cx.theme().muted_foreground)
         .child(text)
 }
 
@@ -233,7 +224,6 @@ impl Render for SharePanel {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(14.))
                                 .when(selected, |title| title.font_semibold())
                                 .child(shown.title.clone()),
                         )
@@ -257,7 +247,7 @@ impl Render for SharePanel {
                     .id("fontes")
                     .max_h(px(360.))
                     .overflow_y_scroll()
-                    .child(h_flex().flex_wrap().gap_5().children(items))
+                    .child(h_flex().flex_wrap().gap_6().children(items))
                     .into_any_element(),
             };
             v_flex().gap_4().child(tabs).child(grid)
@@ -299,13 +289,13 @@ impl Render for SharePanel {
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(heading("Resolução", cx))
+                            .child(theme::section_label("Resolução"))
                             .child(h_flex().gap_2().children(heights)),
                     )
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(heading("Quadros por segundo", cx))
+                            .child(theme::section_label("Quadros por segundo"))
                             .child(h_flex().gap_2().children(rates)),
                     ),
             )
@@ -327,7 +317,6 @@ impl Render for SharePanel {
                             .child(
                                 Button::new("cancelar-tela")
                                     .outline()
-                                    .large()
                                     .label("Cancelar")
                                     .on_click(
                                         cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Cancel)),
@@ -336,7 +325,6 @@ impl Render for SharePanel {
                             .child(
                                 Button::new("compartilhar")
                                     .primary()
-                                    .large()
                                     .label("Compartilhar")
                                     .disabled(!ready)
                                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
@@ -415,11 +403,13 @@ impl Peep {
             dialog
                 .title(
                     div()
-                        .text_size(px(20.))
-                        .font_semibold()
+                        .text_size(theme::TEXT_TITLE)
+                        .font_bold()
                         .child("Compartilhar tela"),
                 )
                 .w(px(860.))
+                // A janela de diálogo fica fora da raiz do app, que põe o texto base.
+                .text_size(theme::TEXT)
                 .on_close(move |_, window, cx| {
                     closing.update(cx, |panel, _| panel.release(window));
                 })
@@ -503,13 +493,13 @@ impl Peep {
             .child(
                 v_flex()
                     .gap_2()
-                    .child(heading("Resolução", cx))
+                    .child(theme::section_label("Resolução"))
                     .child(h_flex().gap_2().children(heights)),
             )
             .child(
                 v_flex()
                     .gap_2()
-                    .child(heading("Quadros por segundo", cx))
+                    .child(theme::section_label("Quadros por segundo"))
                     .child(h_flex().gap_2().children(rates)),
             )
             .child(

@@ -26,7 +26,7 @@ impl Peep {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .size(px(28.))
+            .size(theme::HEIGHT_MD)
             .rounded_full()
             .bg(tint(theme::SPEAKING, 0.15))
             .hover(|style| style.bg(tint(theme::SPEAKING, 0.25)))

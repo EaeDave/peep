@@ -118,9 +118,8 @@ const CONTROLS: Duration = Duration::from_secs(2);
 /// Onde vale o Esc que fecha as Configurações.
 pub const SETTINGS_CONTEXT: &str = "Configuracoes";
 
-const SIDEBAR: Pixels = px(240.);
-const RAIL: Pixels = px(56.);
-const BAR: Pixels = px(48.);
+const SIDEBAR: Pixels = px(264.);
+const RAIL: Pixels = theme::BAR;
 
 /// A lateral vira trilho quando a pessoa recolhe ou quando a janela fica estreita (meia tela).
 fn is_rail(collapsed: bool, window_width: Pixels) -> bool {
@@ -235,11 +234,11 @@ fn live_badge(id: SharedString, text: Hsla, viewers: &[SharedString]) -> Div {
             badge.child(
                 h_flex()
                     .id(SharedString::from(format!("{id}-olho")))
-                    .gap(px(3.))
+                    .gap(theme::SPACE_XS)
                     .px_1()
-                    .rounded(px(4.))
+                    .rounded_full()
                     .bg(tint(theme::BLACK, 0.45))
-                    .text_size(px(11.))
+                    .text_size(theme::TEXT_LABEL)
                     .font_semibold()
                     .child(Icon::new(IconName::Eye).xsmall())
                     .child(viewers.len().to_string())
@@ -250,20 +249,20 @@ fn live_badge(id: SharedString, text: Hsla, viewers: &[SharedString]) -> Div {
 
 fn live_dot(id: impl Into<ElementId>, text: Hsla) -> Div {
     h_flex()
-        .gap(px(3.))
+        .gap(theme::SPACE_XS)
         .px_1()
-        .rounded(px(4.))
+        .rounded_full()
         .bg(rgb(theme::LIVE))
         .shadow(glow(theme::LIVE, 0.45, px(8.)))
         .text_color(text)
-        .text_size(px(10.))
+        .text_size(theme::TEXT_BADGE)
         .font_bold()
         .child(
             // O ponto pisca três vezes quando o selo aparece e fica aceso: pulsar sem parar
             // redesenharia a janela inteira o tempo todo. Com "reduzir movimento", já aceso.
             div().size(px(5.)).rounded_full().bg(text).with_animation(
                 id,
-                Animation::new(Duration::from_millis(3600)).with_easing(|delta| {
+                Animation::new(theme::LIVE_PULSE * 3).with_easing(|delta| {
                     0.35 + 0.65 * (0.5 + 0.5 * (delta * 3. * std::f32::consts::TAU).cos())
                 }),
                 |dot, delta| dot.opacity(delta),
@@ -1871,14 +1870,15 @@ impl Render for Peep {
         {
             window.focus(&self.focus, cx);
         }
-        let motion = theme::motion;
+        let motion = || theme::motion(theme::MOTION);
+        let panel_motion = || theme::motion(theme::MOTION_PANEL);
         let viewport = window.viewport_size();
         let full = window.is_fullscreen() && self.room.is_some() && self.connect.is_none();
         let rail = is_rail(self.collapsed, viewport.width);
         let width = transition(
             "lateral",
             if rail { RAIL } else { SIDEBAR },
-            motion(),
+            panel_motion(),
             window,
             cx,
         );
@@ -1904,7 +1904,7 @@ impl Render for Peep {
             } else {
                 px(0.)
             },
-            motion(),
+            panel_motion(),
             window,
             cx,
         );
@@ -1934,12 +1934,13 @@ impl Render for Peep {
             .size_full()
             .flex()
             .bg(background)
-            .text_color(theme.foreground);
+            .text_color(theme.foreground)
+            .text_size(theme::TEXT);
         if let Some(connect) = &self.connect {
             return root.items_center().justify_center().child(
                 div()
                     .relative()
-                    .top(px(12.) * (1. - connecting.progress))
+                    .top(theme::SPACE_MD * (1. - connecting.progress))
                     .opacity(connecting.progress)
                     .child(connect.clone()),
             );
@@ -1956,7 +1957,7 @@ impl Render for Peep {
                 div()
                     .relative()
                     .size_full()
-                    .top(px(12.) * (1. - open))
+                    .top(theme::SPACE_MD * (1. - open))
                     .opacity(open)
                     .child(self.settings_page(settings, cx)),
             );
@@ -1965,7 +1966,10 @@ impl Render for Peep {
             return root.child(self.stage(viewport, true, window, cx).size_full());
         }
         let beside = if overlay { px(0.) } else { chat_width };
-        let center = gpui_kit::size(viewport.width - width - beside, viewport.height - BAR);
+        let center = gpui_kit::size(
+            viewport.width - width - beside,
+            viewport.height - theme::BAR,
+        );
         let main = if self.room.is_some() {
             self.stage(center, false, window, cx)
                 .opacity(staged.progress)
@@ -1997,7 +2001,7 @@ impl Render for Peep {
                 root.relative().child(
                     panel
                         .absolute()
-                        .top(BAR)
+                        .top(theme::BAR)
                         .bottom_0()
                         .right_0()
                         .h_auto()

@@ -4,13 +4,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     Context, Div, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{BAR, Peep, avatar};
+use super::{Peep, avatar};
 use crate::api::{Person, Room, Server};
 use crate::room::Feed;
 use crate::theme;
@@ -37,7 +37,6 @@ impl Peep {
     pub(super) fn home(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let (muted, border, radius) = (theme.muted_foreground, theme.border, theme.radius_lg);
-        let title = || div().text_size(px(13.)).font_semibold().text_color(muted);
         let cards: Vec<_> = match &self.server {
             Some(Ok(server)) => live(server)
                 .map(|(room, person)| {
@@ -47,7 +46,7 @@ impl Peep {
                         .gap_3()
                         .rounded(radius)
                         .bg(rgb(theme::SURFACE))
-                        .child(avatar(&person.name, px(38.)))
+                        .child(avatar(&person.name, theme::AVATAR_CARD))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -55,18 +54,19 @@ impl Peep {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(15.))
                                         .font_semibold()
                                         .child(SharedString::from(&person.name)),
                                 )
                                 .child(
-                                    div().truncate().text_size(px(13.)).text_color(muted).child(
-                                        format!(
+                                    div()
+                                        .truncate()
+                                        .text_size(theme::TEXT_SECONDARY)
+                                        .text_color(muted)
+                                        .child(format!(
                                             "{}, {}",
                                             room.label(),
                                             people_count(room.people.len())
-                                        ),
-                                    ),
+                                        )),
                                 ),
                         )
                         .child(
@@ -97,24 +97,23 @@ impl Peep {
             .gap_3()
             .when(!cards.is_empty(), |content| {
                 content
-                    .child(title().child("Ao vivo agora"))
+                    .child(theme::section_label("Ao vivo agora"))
                     .children(cards)
                     .child(div().h_4())
             })
-            .child(title().child("Entrar com link"))
+            .child(theme::section_label("Entrar com link"))
             .child(
                 h_flex()
                     .gap_2()
                     .child(
                         div()
                             .flex_1()
-                            .font_family(theme::CODE_FONT)
-                            .child(Input::new(&self.code).large()),
+                            .child(Input::new(&self.code).h(theme::HEIGHT_LG)),
                     )
                     .child(
                         Button::new("entrar-link")
                             .outline()
-                            .h(px(38.)) // a altura do campo ao lado
+                            .h(theme::HEIGHT_LG) // a altura do campo ao lado
                             .px_4()
                             .label("Entrar")
                             .on_click(
@@ -125,7 +124,7 @@ impl Peep {
             .when_some(self.code_error, |content, error| {
                 content.child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(theme::TEXT_SECONDARY)
                         .text_color(rgb(theme::LIVE))
                         .child(error),
                 )
@@ -133,7 +132,7 @@ impl Peep {
         v_flex()
             .child(
                 h_flex()
-                    .h(BAR)
+                    .h(theme::BAR)
                     .flex_shrink_0()
                     .px_3()
                     .gap_2()
@@ -149,8 +148,8 @@ impl Peep {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(15.))
-                            .font_semibold()
+                            .text_size(theme::TEXT_TITLE)
+                            .font_bold()
                             .child("Início"),
                     )
                     .children(self.update_ready_button(cx))

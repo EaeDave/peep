@@ -23,9 +23,7 @@ use gpui_kit::{
     Styled as _, StyledImage as _, Task, Window, div, img, prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{
-    Active, BAR, Face, Peep, RAIL, SIDEBAR, Section, avatar, faces, live_badge, people, tint,
-};
+use super::{Active, Face, Peep, RAIL, SIDEBAR, Section, avatar, faces, live_badge, people, tint};
 use crate::api::{self, Room, Server};
 use crate::music;
 use crate::room::{Feed, Link};
@@ -232,7 +230,7 @@ impl Peep {
                 .into_any_element(),
             Some(Err(error)) => div()
                 .p_2()
-                .text_size(px(13.))
+                .text_size(theme::TEXT_SECONDARY)
                 .text_color(muted)
                 .child(match error {
                     api::Error::Key => "Chave recusada",
@@ -280,7 +278,7 @@ impl Peep {
         let server = Button::new("servidor")
             .ghost()
             .w_full()
-            .h(BAR - px(1.))
+            .h(theme::BAR - px(1.))
             .rounded_none();
         let saved: Vec<_> = self
             .config
@@ -325,7 +323,7 @@ impl Peep {
         };
         let create = Button::new("criar-sala")
             .ghost()
-            .xsmall()
+            .small()
             .icon(Icon::new(IconName::Plus))
             .tooltip("Criar sala")
             .dropdown_menu(self.create_menu(cx));
@@ -336,21 +334,21 @@ impl Peep {
             .text_color(foreground)
             .child(
                 v_flex()
-                    .h(BAR)
+                    .h(theme::BAR)
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(line)
                     .child(
                         if rail {
-                            server.child(avatar(&name, px(30.)))
+                            server.child(avatar(&name, theme::AVATAR_USER))
                         } else {
                             server.px_4().dropdown_caret(true).child(
                                 div()
                                     .flex_1()
                                     .truncate()
                                     .text_left()
-                                    .text_size(px(15.))
-                                    .font_semibold()
+                                    .text_size(theme::TEXT_TITLE)
+                                    .font_bold()
                                     .child(name),
                             )
                         }
@@ -370,10 +368,7 @@ impl Peep {
                             .justify_between()
                             .pl_2()
                             .pb_1()
-                            .text_size(px(12.))
-                            .font_semibold()
-                            .text_color(muted)
-                            .child("Salas")
+                            .child(theme::section_label("Salas"))
                             .child(create)
                     })
                     .child(rooms),
@@ -414,7 +409,7 @@ impl Peep {
         .text_color(muted);
         if rail {
             return enter
-                .size(px(40.))
+                .size(theme::HEIGHT_LG)
                 .tooltip(SharedString::from(room.label()))
                 // A contagem ao lado do ícone: com dois dígitos, sobreposta, ela era cortada.
                 .child(
@@ -424,7 +419,7 @@ impl Peep {
                         .when(count > 0, |icon| {
                             icon.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(theme::TEXT_LABEL)
                                     .font_semibold()
                                     .child(count.to_string()),
                             )
@@ -436,10 +431,8 @@ impl Peep {
             .flex_1()
             .truncate()
             .text_left()
-            .text_size(px(15.))
-            .when(room.name.is_empty(), |label| {
-                label.font_family(theme::CODE_FONT).text_size(px(13.))
-            })
+            .text_size(theme::TEXT_STRONG)
+            .when(open.is_some(), |label| label.font_bold())
             .when(faces.is_empty() && open.is_none(), |label| {
                 label.text_color(muted)
             })
@@ -453,7 +446,7 @@ impl Peep {
         }
         v_flex()
             .child(
-                enter.w_full().h(px(34.)).px_2().child(
+                enter.w_full().h(theme::HEIGHT_MD).px_2().child(
                     h_flex()
                         .flex_1()
                         .min_w_0()
@@ -486,7 +479,7 @@ impl Peep {
         let ring = transition(
             (face.identity.clone(), "anel"),
             if face.speaking { 1. } else { 0. },
-            theme::motion(),
+            theme::speaking_motion(face.speaking),
             window,
             cx,
         );
@@ -503,13 +496,13 @@ impl Peep {
                     .border_color(tint(theme::SPEAKING, ring))
                     .child(if bot {
                         div()
-                            .size(px(20.))
+                            .size(theme::AVATAR_ROW)
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(Icon::new(IconName::Bot).small().text_color(muted))
                     } else {
-                        avatar(&face.name, px(20.))
+                        avatar(&face.name, theme::AVATAR_ROW)
                     }),
             )
             .child(div().flex_1().truncate().text_left().child(name))
@@ -532,7 +525,11 @@ impl Peep {
             });
         let open = open.filter(|_| !face.me);
         let Some(voice) = open.and_then(|open| self.volume(open, face, false, cx)) else {
-            return row.h(px(30.)).pl(px(26.)).pr_2().into_any_element();
+            return row
+                .h(theme::HEIGHT_MD)
+                .pl(px(26.))
+                .pr_2()
+                .into_any_element();
         };
         let stream = open
             .filter(|_| face.screen)
@@ -545,7 +542,7 @@ impl Peep {
                 Button::new(SharedString::from(format!("abrir-{}", face.identity)))
                     .ghost()
                     .w_full()
-                    .h(px(30.))
+                    .h(theme::HEIGHT_MD)
                     .pl(px(26.))
                     .pr_2()
                     .child(row),
@@ -556,8 +553,8 @@ impl Peep {
                     .gap_3()
                     .child(
                         div()
-                            .text_size(px(15.))
-                            .font_semibold()
+                            .text_size(theme::TEXT_STRONG)
+                            .font_bold()
                             .child(face.name.clone()),
                     )
                     .child(voice)
@@ -634,17 +631,11 @@ impl Peep {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_semibold()
-                            .text_color(rgb(color))
-                            .child(state),
-                    )
+                    .child(div().font_bold().text_color(rgb(color)).child(state))
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(theme::TEXT_SMALL)
                             .text_color(muted)
                             .child(room.label.clone()),
                     ),
@@ -764,7 +755,7 @@ impl Peep {
             .on_click(
                 cx.listener(|this, _, window, cx| this.open_settings(Section::Voice, window, cx)),
             );
-        let me = avatar(&self.config.name, px(30.));
+        let me = avatar(&self.config.name, theme::AVATAR_USER);
         let panel = div().flex().flex_shrink_0().border_t_1().border_color(line);
         if rail {
             return panel
@@ -779,7 +770,7 @@ impl Peep {
         }
         panel
             .items_center()
-            .h(px(52.))
+            .h(theme::BAR)
             .px_3()
             .gap_2()
             .child(me)
@@ -787,7 +778,7 @@ impl Peep {
                 div()
                     .flex_1()
                     .truncate()
-                    .font_semibold()
+                    .font_bold()
                     .child(SharedString::from(&self.config.name)),
             )
             .child(mic)

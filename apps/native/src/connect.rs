@@ -5,7 +5,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
@@ -152,24 +152,18 @@ impl Render for Connect {
         let field = |label: &'static str, input: &Entity<InputState>| {
             v_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_semibold()
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-                .child(Input::new(input).large())
+                .child(theme::section_label(label))
+                .child(Input::new(input).h(theme::HEIGHT_LG))
         };
         v_flex()
             .w(px(420.))
             .p_6()
-            .gap_5()
+            .gap_6()
             .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.border)
             .child(
-                div().text_size(px(20.)).font_bold().child(
+                div().text_size(theme::TEXT_TITLE).font_bold().child(
                     self.only_name
                         .clone()
                         .unwrap_or_else(|| "Conectar a um servidor".into()),
@@ -178,7 +172,7 @@ impl Render for Connect {
             .when_some(self.notice.clone(), |form, notice| {
                 form.child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(theme::TEXT_SECONDARY)
                         .text_color(theme.muted_foreground)
                         .child(notice),
                 )
@@ -195,7 +189,7 @@ impl Render for Connect {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(13.))
+                            .text_size(theme::TEXT_SECONDARY)
                             .text_color(rgb(theme::LIVE))
                             .when_some(self.error, |row, error| row.child(error)),
                     )
@@ -203,7 +197,6 @@ impl Render for Connect {
                         row.child(
                             Button::new("cancelar")
                                 .outline()
-                                .large()
                                 .label("Cancelar")
                                 .on_click(
                                     cx.listener(|_, _, _, cx| cx.emit(ConnectEvent::Cancelled)),
@@ -213,7 +206,6 @@ impl Render for Connect {
                     .child(
                         Button::new("conectar")
                             .primary()
-                            .large()
                             .label(if self.only_name.is_some() {
                                 "Entrar"
                             } else {
