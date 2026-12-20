@@ -683,7 +683,7 @@ impl Peep {
             .disabled(!ready)
             .selected(sharing.is_some())
             .map(|button| match sharing {
-                Some(_) => button.tooltip("Transmissão da tela"),
+                Some(_) => button.tooltip_with_action("Parar tela", &ToggleScreen, Some("Sala")),
                 None => {
                     button.tooltip_with_action("Compartilhar tela", &ToggleScreen, Some("Sala"))
                 }
