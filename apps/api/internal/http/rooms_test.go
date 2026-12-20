@@ -55,7 +55,7 @@ func TestListRooms(t *testing.T) {
 				{Identity: "bia-2", Name: "Bia", JoinedAt: now.Unix(), Attributes: map[string]string{"emoji": "🦊"}, Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, true), track(livekit.TrackSource_SCREEN_SHARE, false)}},
 				{Identity: "rafa-1", Name: "Rafa", JoinedAt: now.Add(-time.Minute).Unix(), Attributes: map[string]string{"emoji": strings.Repeat("x", 17), "assistindo": "bia-2"}, Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, false), track(livekit.TrackSource_CAMERA, true)}},
 			},
-			jogos.Code: {{Identity: "leo-3", Name: "Leo", JoinedAt: now.Unix()}},
+			jogos.Code: {{Identity: "leo-3", Name: "Leo", JoinedAt: now.Unix(), Attributes: map[string]string{"assistindo": strings.Repeat("x", 500)}}},
 		},
 	}
 	h := New(Config{APIKey: "k", APISecret: "secretsecretsecretsecretsecret12", InviteSecret: "inv", ServerName: "Casa"}, store, lk, nil).Handler()
@@ -103,6 +103,10 @@ func TestListRooms(t *testing.T) {
 	}
 	if bia.Identity != "bia-2" || bia.Mic || bia.Camera || !bia.Screen || bia.Emoji != "🦊" || bia.Watching != "" {
 		t.Errorf("bia: %+v", bia)
+	}
+	// Watching nobody's share in the room is dropped.
+	if leo := got.Rooms[1].People[0]; leo.Watching != "" {
+		t.Errorf("leo: %+v", leo)
 	}
 
 	// Polling every 5 s must leave the 30/min join/create budget alone.

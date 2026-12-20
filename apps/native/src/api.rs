@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn lists_rooms_with_the_key_in_the_header() {
-        let body = r#"{"name":"Galera","rooms":[{"code":"ABC-DEF","name":"Jogatina","fixed":true,"people":[{"identity":"1","name":"Dudu","mic":true,"camera":false,"screen":true,"emoji":"🦊"}]},{"code":"KJ7-29F","name":"","fixed":false,"people":[]}]}"#;
+        let body = r#"{"name":"Galera","rooms":[{"code":"ABC-DEF","name":"Jogatina","fixed":true,"people":[{"identity":"1","name":"Dudu","mic":true,"camera":false,"screen":true,"emoji":"🦊","watching":"2"}]},{"code":"KJ7-29F","name":"","fixed":false,"people":[]}]}"#;
         let (result, received) = get(&format!(
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
@@ -472,6 +472,7 @@ mod tests {
         assert_eq!(server.rooms[0].label(), "Jogatina");
         assert!(server.rooms[0].people[0].screen);
         assert_eq!(server.rooms[0].people[0].emoji, "🦊");
+        assert_eq!(server.rooms[0].people[0].watching, "2");
         // A temporária sem ninguém não mostra o código.
         assert_eq!(server.rooms[1].label(), "Sala vazia");
     }
