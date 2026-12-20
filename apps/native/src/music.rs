@@ -302,7 +302,9 @@ impl Refusal {
     pub fn notice(self) -> &'static str {
         match self {
             Refusal::Offline => "O Peep Music não respondeu",
-            Refusal::Status(StatusCode::UNPROCESSABLE_ENTITY) => "Música de +15 min ou ao vivo",
+            Refusal::Status(StatusCode::UNPROCESSABLE_ENTITY) => {
+                "Música com mais de 15 min ou ao vivo"
+            }
             Refusal::Status(StatusCode::FORBIDDEN) => "Só quem está na sala pede música",
             Refusal::Status(StatusCode::UNAUTHORIZED) => "Chave recusada pelo Peep Music",
             Refusal::Status(StatusCode::TOO_MANY_REQUESTS) => "Muitos pedidos",

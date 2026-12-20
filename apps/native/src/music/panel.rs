@@ -506,7 +506,7 @@ impl Music {
         cx.spawn(async move |this, cx| {
             let found = on_runtime(search::info(tools, id)).await;
             this.update(cx, |this, cx| match found {
-                Some(Ok(track)) if track.too_long() => this.tell("Música passa de 15 minutos", cx),
+                Some(Ok(track)) if track.too_long() => this.tell("Música com mais de 15 min", cx),
                 Some(Ok(track)) => this.request(Some(track), None, cx),
                 Some(Err(Failure::Restricted(why))) => this.tell(why, cx),
                 Some(Err(Failure::Offline)) => this.tell("Sem conexão com o YouTube", cx),
