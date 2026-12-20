@@ -20,8 +20,8 @@ type listed struct {
 		Code, Name string
 		Fixed      bool
 		People     []struct {
-			Identity, Name, Emoji string
-			Mic, Camera, Screen   bool
+			Identity, Name, Emoji, Watching string
+			Mic, Camera, Screen             bool
 		}
 	}
 }
@@ -53,7 +53,7 @@ func TestListRooms(t *testing.T) {
 		people: map[string][]*livekit.ParticipantInfo{
 			"GDN-K22": {
 				{Identity: "bia-2", Name: "Bia", JoinedAt: now.Unix(), Attributes: map[string]string{"emoji": "🦊"}, Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, true), track(livekit.TrackSource_SCREEN_SHARE, false)}},
-				{Identity: "rafa-1", Name: "Rafa", JoinedAt: now.Add(-time.Minute).Unix(), Attributes: map[string]string{"emoji": strings.Repeat("x", 17)}, Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, false), track(livekit.TrackSource_CAMERA, true)}},
+				{Identity: "rafa-1", Name: "Rafa", JoinedAt: now.Add(-time.Minute).Unix(), Attributes: map[string]string{"emoji": strings.Repeat("x", 17), "assistindo": "bia-2"}, Tracks: []*livekit.TrackInfo{track(livekit.TrackSource_MICROPHONE, false), track(livekit.TrackSource_CAMERA, true)}},
 			},
 			jogos.Code: {{Identity: "leo-3", Name: "Leo", JoinedAt: now.Unix()}},
 		},
@@ -97,10 +97,11 @@ func TestListRooms(t *testing.T) {
 	// Sorted by join time; muted mic/camera are off, a screen share is always on.
 	rafa, bia := got.Rooms[3].People[0], got.Rooms[3].People[1]
 	// The emoji attribute travels with each person; text too long to be an emoji does not.
-	if rafa.Identity != "rafa-1" || rafa.Name != "Rafa" || !rafa.Mic || rafa.Camera || rafa.Screen || rafa.Emoji != "" {
+	// So does whose screen each one watches: the Início counts the viewers.
+	if rafa.Identity != "rafa-1" || rafa.Name != "Rafa" || !rafa.Mic || rafa.Camera || rafa.Screen || rafa.Emoji != "" || rafa.Watching != "bia-2" {
 		t.Errorf("rafa: %+v", rafa)
 	}
-	if bia.Identity != "bia-2" || bia.Mic || bia.Camera || !bia.Screen || bia.Emoji != "🦊" {
+	if bia.Identity != "bia-2" || bia.Mic || bia.Camera || !bia.Screen || bia.Emoji != "🦊" || bia.Watching != "" {
 		t.Errorf("bia: %+v", bia)
 	}
 

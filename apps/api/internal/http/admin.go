@@ -102,6 +102,8 @@ type roomPerson struct {
 	Deafened bool `json:"deafened,omitempty"`
 	// Emoji is the app's "emoji" attribute, drawn over the person's color in every app.
 	Emoji string `json:"emoji,omitempty"`
+	// Watching is the app's "assistindo" attribute: whose screen the person watches.
+	Watching string `json:"watching,omitempty"`
 	// Preview is when the latest still of the shared screen arrived; absent without one.
 	Preview string `json:"preview,omitempty"`
 }
@@ -156,7 +158,7 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 			if p.Identity == token.MusicIdentity {
 				continue // a bot, not a person: never listed nor counted
 			}
-			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC(), Deafened: p.Attributes["ensurdecido"] == "1", Emoji: emoji(p.Attributes["emoji"])}
+			rp := roomPerson{Identity: p.Identity, Name: p.Name, JoinedAt: time.Unix(p.JoinedAt, 0).UTC(), Deafened: p.Attributes["ensurdecido"] == "1", Emoji: emoji(p.Attributes["emoji"]), Watching: p.Attributes["assistindo"]}
 			for _, t := range p.Tracks {
 				on := !t.Muted
 				switch t.Source {

@@ -21,6 +21,9 @@ pub struct Person {
     /// O emoji que a pessoa escolheu (o atributo `emoji`); vazio sem emoji.
     #[serde(default)]
     pub emoji: String,
+    /// De quem é a tela que ela assiste (o atributo `assistindo`); vazio quando não assiste.
+    #[serde(default)]
+    pub watching: String,
     /// Quando chegou a última miniatura da tela dela; `None` sem miniatura.
     #[serde(default)]
     pub preview: Option<String>,
@@ -389,6 +392,7 @@ mod tests {
             screen: false,
             deafened: false,
             emoji: String::new(),
+            watching: String::new(),
             preview: None,
         };
         let mut room = Room {

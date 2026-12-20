@@ -961,28 +961,25 @@ impl Engine {
         let mut background = JoinSet::new();
         let me = room.local_participant();
         let still = self.still.clone();
-        // Starts false: deafening during the publish wait is announced by the first attribute set
-        // (mute during the wait rides the track_published webhook).
-        let mut was_deafened = false;
+        // Starts empty: what changed during the publish wait is announced by the first attribute
+        // set (mute during the wait rides the track_published webhook). Who watches whom counts
+        // in the other rooms' lists too (Início: "2 assistindo").
+        let mut was = Told::default();
         background.spawn(async move {
             while told.changed().await.is_ok() {
-                let Told {
-                    watching,
-                    deafened,
-                    emoji,
-                } = told.borrow_and_update().clone();
+                let now = told.borrow_and_update().clone();
                 let attributes = HashMap::from([
-                    (WATCHING.to_owned(), watching),
+                    (WATCHING.to_owned(), now.watching.clone()),
                     (
                         DEAFENED.to_owned(),
-                        if deafened { "1" } else { "" }.to_owned(),
+                        if now.deafened { "1" } else { "" }.to_owned(),
                     ),
-                    (EMOJI.to_owned(), emoji),
+                    (EMOJI.to_owned(), now.emoji.clone()),
                 ]);
                 if let Err(error) = me.set_attributes(attributes).await {
                     log::warn!("atributos da sala: {error}");
-                } else if deafened != was_deafened {
-                    was_deafened = deafened;
+                } else if now != was {
+                    was = now;
                     announce(still.as_ref(), &me.identity().to_string());
                 }
             }
