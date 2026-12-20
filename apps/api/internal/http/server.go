@@ -58,14 +58,14 @@ type Server struct {
 	chatRL  *limiter
 	// changedRL caps POST /rooms/{code}/changed per room+identity (5 calls per 1.5 s window).
 	changedRL *limiter
-	// changedIPRL is the per-IP backstop for /changed, apart from chatRL so list polling behind one NAT cannot starve it.
+	// changedIPRL bounds the LiveKit lookups /changed makes per IP; its own bucket so list polling behind one NAT cannot starve it.
 	changedIPRL *limiter
 	previews    *previews
 	events      *events
 }
 
 func New(cfg Config, store *rooms.Store, lk LiveKit, chats *chat.Store) *Server {
-	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), changedRL: newLimiter(5, 1500*time.Millisecond), changedIPRL: newLimiter(600, time.Minute), previews: &previews{m: map[stillKey]still{}}, events: newEvents()}
+	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), changedRL: newLimiter(5, 1500*time.Millisecond), changedIPRL: newLimiter(120, time.Minute), previews: &previews{m: map[stillKey]still{}}, events: newEvents()}
 }
 
 func (s *Server) Handler() http.Handler {
