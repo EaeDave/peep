@@ -161,7 +161,7 @@ impl Peep {
                         })
                         .when(!share_cards.is_empty(), |content| {
                             content
-                                .child(div().h(theme::SPACE_MD))
+                                .child(div().h(theme::SPACE_XS))
                                 .child(theme::section_label("Telas ao vivo"))
                                 .children(share_cards)
                         }),
