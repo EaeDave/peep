@@ -13,10 +13,11 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, RenderImage,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
-    Task, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px, relative, rgb,
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter,
+    Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    Pixels, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Task, WeakEntity, Window, div, img,
+    prelude::FluentBuilder as _, px, relative, rgb,
 };
 use reqwest::StatusCode;
 
@@ -55,6 +56,13 @@ struct Missed {
     reason: SharedString,
 }
 
+/// O que o cartão muda na configuração, que é da janela.
+pub enum MusicEvent {
+    /// O volume do bot, de 0 a 200%.
+    Volume(f32),
+    Collapsed(bool),
+}
+
 pub struct Music {
     server: Arc<Server>,
     state: State,
@@ -72,16 +80,25 @@ pub struct Music {
     timeline: Entity<SliderState>,
     /// A pessoa está arrastando a linha do tempo: o estado que chega não a puxa de volta.
     seeking: bool,
+    /// O mesmo volume do clique no nome do bot; a janela mantém os dois iguais.
+    pub volume: Entity<SliderState>,
+    /// O bot está silenciado para mim: o volume fica guardado e o controle, parado.
+    pub silenced: bool,
+    /// O cartão numa linha só.
+    collapsed: bool,
     /// O bot estava na sala na última foto dela.
     bot_here: bool,
     _timeline: Subscription,
+    _volume: Subscription,
     _tick: Task<()>,
     _load: Task<()>,
     _search: Task<()>,
 }
 
+impl EventEmitter<MusicEvent> for Music {}
+
 impl Music {
-    pub fn new(server: Server, cx: &mut Context<Self>) -> Self {
+    pub fn new(server: Server, collapsed: bool, cx: &mut Context<Self>) -> Self {
         let timeline = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -98,6 +115,11 @@ impl Music {
                 }
             }
             cx.notify();
+        });
+        let volume = cx.new(|_| SliderState::new().min(0.).max(200.).step(1.));
+        let volume_events = cx.subscribe(&volume, |_, _, event: &SliderEvent, cx| {
+            let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+            cx.emit(MusicEvent::Volume(value.start()));
         });
         // O tempo da música anda na tela; parada, nada redesenha.
         let tick = cx.spawn(async move |this, cx| {
@@ -133,8 +155,12 @@ impl Music {
             thumbs: HashMap::new(),
             timeline,
             seeking: false,
+            volume,
+            silenced: false,
+            collapsed,
             bot_here: false,
             _timeline: subscription,
+            _volume: volume_events,
             _tick: tick,
             _load: Task::ready(()),
             _search: Task::ready(()),
@@ -629,6 +655,12 @@ impl Music {
         });
     }
 
+    fn toggle_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.collapsed = !self.collapsed;
+        cx.emit(MusicEvent::Collapsed(self.collapsed));
+        cx.notify();
+    }
+
     fn cover(&self, id: &str, width: Pixels, height: Pixels) -> AnyElement {
         match self.thumbs.get(id) {
             Some(Thumb::Ready(image)) => img(image.clone())
@@ -767,8 +799,8 @@ pub fn bot_label(music: Option<&Entity<Music>>, cx: &App) -> SharedString {
     music.map_or_else(|| MUSIC_NAME.into(), |music| music.read(cx).label())
 }
 
-/// O cartão fixo no topo do chat; `compact` (chat rolado para cima) é uma linha só. `None` sem
-/// música.
+/// O cartão fixo no topo do chat; recolhido, ou com o chat rolado para cima (`compact`), é uma
+/// linha só. `None` sem música.
 pub fn card(
     entity: &Entity<Music>,
     compact: bool,
@@ -795,32 +827,65 @@ pub fn card(
         .bg(theme.background);
     let toggle = play_button("musica-pausar", playing.paused, &weak).small();
     let skip = skip_button("musica-pular", &weak).small();
-    if compact {
-        return Some(
-            frame
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(robot())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .child(title),
-                        )
-                        .child(toggle)
-                        .child(skip),
-                )
-                .into_any_element(),
-        );
-    }
+    let fold = |collapsed: bool| {
+        Button::new("musica-recolher")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(if collapsed {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronUp
+            }))
+            .tooltip(if collapsed { "Abrir" } else { "Recolher" })
+            .on_click(on(&weak, |music, cx| music.toggle_collapsed(cx)))
+    };
     let position = if music.seeking {
         (music.timeline.read(cx).value().start() / 1000. * playing.duration_ms as f32) as u64
     } else {
         music.position()
     };
+    if compact || music.collapsed {
+        let done = (position as f32 / playing.duration_ms.max(1) as f32).clamp(0., 1.);
+        return Some(
+            frame
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(music.cover(&playing.video_id, px(36.), px(20.)))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .font_semibold()
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(3.))
+                                        .rounded(px(1.5))
+                                        .bg(rgb(theme::HOVER))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(done))
+                                                .rounded(px(1.5))
+                                                .bg(theme.primary),
+                                        ),
+                                ),
+                        )
+                        .child(toggle)
+                        .child(skip)
+                        // Rolado para cima sem estar recolhido, a seta não mudaria nada na hora.
+                        .when(music.collapsed, |row| row.child(fold(true))),
+                )
+                .into_any_element(),
+        );
+    }
     let waiting = music.state.queue.len();
     let fila = Button::new("musica-fila")
         .ghost()
@@ -843,7 +908,8 @@ pub fn card(
                     .text_color(muted)
                     .child(robot())
                     .child(div().flex_1().child(MUSIC_NAME))
-                    .when(music.state.reconnecting, |row| row.child("Reconectando")),
+                    .when(music.state.reconnecting, |row| row.child("Reconectando"))
+                    .child(fold(false)),
             )
             .child(
                 h_flex()
@@ -897,6 +963,17 @@ pub fn card(
                             .icon(Icon::new(IconName::Square))
                             .tooltip("Parar")
                             .on_click(on(&weak, |music, cx| music.control("stop", cx))),
+                    )
+                    .child(
+                        Icon::new(IconName::Volume2)
+                            .small()
+                            .text_color(muted)
+                            .ml_2(),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .child(Slider::new(&music.volume).disabled(music.silenced)),
                     )
                     .child(div().flex_1())
                     .child(queue),

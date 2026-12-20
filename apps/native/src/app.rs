@@ -33,7 +33,7 @@ use crate::chat::{Chat, ChatEvent, ChatServer, WIDTH as CHAT_WIDTH};
 use crate::config::{self, Config, sends_key_in_clear};
 use crate::connect::{Connect, ConnectEvent};
 use crate::link::{self, RoomLink};
-use crate::music::{self, Music};
+use crate::music::{self, Music, MusicEvent};
 use crate::platform::{self, sounds::Sound};
 use crate::room::{Feed, Link, Member, MicSource, Options, Session, Snapshot};
 use crate::theme;
@@ -324,7 +324,7 @@ struct Active {
     _chat: Vec<Subscription>,
     /// O Peep Music da sala; `None` quando o servidor não tem música.
     music: Option<Entity<Music>>,
-    _music: Option<Subscription>,
+    _music: Vec<Subscription>,
     /// Leva as mensagens de dados da sala ao chat.
     _data: Option<Task<()>>,
     /// O nome da janela ou tela que estou transmitindo; o seletor do Wayland não diz.
@@ -1019,7 +1019,7 @@ impl Peep {
             chat: None,
             _chat: Vec::new(),
             music: None,
-            _music: None,
+            _music: Vec::new(),
             _data: None,
             watching: None,
             videos: HashMap::new(),
@@ -1223,7 +1223,7 @@ impl Peep {
         volumes
             .keys()
             .chain(&self.config.silenced)
-            .map(|name| (name.clone(), self.config.volume_of("", name, stream)))
+            .map(|name| (name.clone(), self.config.volume_of(name, stream)))
             .collect()
     }
 
@@ -1407,9 +1407,7 @@ impl Peep {
         for member in snapshot.members.iter().filter(|member| !member.me) {
             for stream in [false, true] {
                 // O volume salvo é por nome: quem entra de novo volta com o volume que tinha.
-                let wanted = self
-                    .config
-                    .volume_of(&member.identity, &member.name, stream);
+                let wanted = self.config.volume_of(&member.name, stream);
                 let current = if stream {
                     member.stream_volume
                 } else {
@@ -1424,19 +1422,10 @@ impl Peep {
                         session.set_volume(&member.identity, wanted);
                     }
                 }
-                let saved = if stream {
-                    &self.config.stream_volumes
-                } else {
-                    &self.config.volumes
-                };
+                let percent = self.config.chosen_volume(&member.name, stream) * 100.;
                 room.sliders
                     .entry((member.identity.clone(), stream))
                     .or_insert_with(|| {
-                        let percent = saved
-                            .get(&member.name)
-                            .copied()
-                            .unwrap_or_else(|| crate::room::default_volume(&member.identity))
-                            * 100.;
                         let slider = cx.new(|_| {
                             SliderState::new()
                                 .min(0.)
@@ -1504,14 +1493,28 @@ impl Peep {
                     code: room.code.clone(),
                     identity,
                 };
-                let music = cx.new(|cx| Music::new(server, cx));
-                room._music = Some(cx.observe(&music, |_, _, cx| cx.notify()));
+                let collapsed = self.config.music_collapsed;
+                let music = cx.new(|cx| Music::new(server, collapsed, cx));
+                room._music = vec![
+                    cx.observe(&music, |_, _, cx| cx.notify()),
+                    cx.subscribe(&music, |this, _, event: &MusicEvent, cx| match *event {
+                        MusicEvent::Volume(percent) => {
+                            let name = this.bot_name().to_owned();
+                            this.config.volumes.insert(name.clone(), percent / 100.);
+                            this.push_volume(music::BOT, &name, cx);
+                        }
+                        MusicEvent::Collapsed(collapsed) => {
+                            this.config.music_collapsed = collapsed;
+                            this.save_soon(cx);
+                        }
+                    }),
+                ];
                 Some(music)
             }
             _ => return,
         };
         if music.is_none() {
-            room._music = None;
+            room._music.clear();
         }
         room.music = music.clone();
         if let Some(chat) = &room.chat {
@@ -1561,11 +1564,55 @@ impl Peep {
         room.chat = Some(chat);
     }
 
+    /// O nome do Peep Music na sala: os volumes salvos são pelo nome.
+    fn bot_name(&self) -> &str {
+        self.room
+            .as_ref()
+            .and_then(|room| room.snapshot.as_ref())
+            .and_then(|snapshot| {
+                let mut members = snapshot.members.iter();
+                members.find(|member| member.identity == music::BOT)
+            })
+            .map_or(music::MUSIC_NAME, |bot| bot.name.as_str())
+    }
+
+    /// O volume do bot aparece no cartão da música e no clique no nome dele: os dois controles
+    /// seguem a configuração, então mexer num move o outro.
+    fn sync_bot_volume(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = &self.room else {
+            return;
+        };
+        let name = self.bot_name();
+        let percent = self.config.chosen_volume(name, false) * 100.;
+        let silenced = self.config.silenced.iter().any(|other| other == name);
+        let card = room.music.as_ref().map(|music| {
+            music.update(cx, |music, cx| {
+                if music.silenced != silenced {
+                    music.silenced = silenced;
+                    cx.notify();
+                }
+                music.volume.clone()
+            })
+        });
+        let member = room
+            .sliders
+            .iter()
+            .find(|((identity, stream), _)| identity == music::BOT && !stream)
+            .map(|(_, (slider, _))| slider.clone());
+        for slider in card.into_iter().chain(member) {
+            slider.update(cx, |slider, cx| {
+                if (slider.value().start() - percent).abs() >= 0.5 {
+                    slider.set_value(percent, window, cx);
+                }
+            });
+        }
+    }
+
     /// Manda ao motor os volumes de `name` como estão na configuração, e guarda.
     fn push_volume(&mut self, identity: &str, name: &str, cx: &mut Context<Self>) {
         if let Some(session) = self.room.as_ref().and_then(|room| room.session.as_ref()) {
-            session.set_volume(identity, self.config.volume_of(identity, name, false));
-            session.set_stream_volume(identity, self.config.volume_of(identity, name, true));
+            session.set_volume(identity, self.config.volume_of(name, false));
+            session.set_stream_volume(identity, self.config.volume_of(name, true));
         }
         self.save_soon(cx);
         cx.notify();
@@ -1816,6 +1863,7 @@ impl Drop for Peep {
 impl Render for Peep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_videos(window, cx);
+        self.sync_bot_volume(window, cx);
         // O campo do Início e o botão Assistir somem ao entrar na sala e levam o foco junto: sem
         // foco, F e Esc não chegam à sala. As Configurações têm o foco delas.
         if self.room.is_some()
@@ -2033,8 +2081,6 @@ mod tests {
         assert_eq!(events(Some(&before), &room), []);
         assert_eq!(events(Some(&room), &before), []);
         assert_eq!(people(&faces(&room.members)), 2);
-        assert_eq!(crate::room::default_volume(music::BOT), 0.4);
-        assert_eq!(crate::room::default_volume(crate::music::MUSIC_NAME), 1.);
     }
 
     #[test]
