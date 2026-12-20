@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/livekit/protocol/auth"
+	"github.com/livekit/protocol/livekit"
 )
 
 func openEvents(t *testing.T, url string) (*http.Response, *bufio.Reader) {
@@ -135,5 +136,51 @@ func TestRoomEventsCap(t *testing.T) {
 			t.Fatalf("slot not freed: %d", res.StatusCode)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// POST /rooms/{code}/changed: key required, identity must be in the room,
+// limited per identity, and one accepted call is one "changed" on the stream.
+func TestRoomChanged(t *testing.T) {
+	lk := &fakeLK{
+		live:   map[string]int64{"GDN-K22": time.Now().Unix()},
+		people: map[string][]*livekit.ParticipantInfo{"GDN-K22": {{Identity: "rafa-1", Name: "Rafa"}}},
+	}
+	srv := New(Config{InviteSecret: "inv"}, newStore(t), lk, nil)
+	srv.events.coalesce = 10 * time.Millisecond
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	h := srv.Handler()
+	_, r := openEvents(t, ts.URL)
+
+	if w := request(h, "POST", "/rooms/GDN-K22/changed?identity=rafa-1", "wrong", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", w.Code)
+	}
+	if w := request(h, "POST", "/rooms/GDN-K22/changed?identity=bia-2", "inv", ""); w.Code != http.StatusForbidden {
+		t.Fatalf("not in room: %d", w.Code)
+	}
+	// Past the coalesce window: a stray signal from the 401/403 would be its own block, caught below.
+	time.Sleep(50 * time.Millisecond)
+	if w := request(h, "POST", "/rooms/GDN-K22/changed?identity=rafa-1", "inv", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("changed: %d %s", w.Code, w.Body)
+	}
+	if b := nextBlock(t, r); b != "event: changed\ndata:\n" {
+		t.Fatalf("after changed: %q", b)
+	}
+	// Exactly one event: the next block is the ping, not a second "changed".
+	got := make(chan string, 1)
+	go func() { line, _ := r.ReadString('\n'); got <- line }()
+	select {
+	case l := <-got:
+		t.Fatalf("second event: %q", l)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	codes := map[int]int{}
+	for range 6 {
+		codes[request(h, "POST", "/rooms/GDN-K22/changed?identity=rafa-1", "inv", "").Code]++
+	}
+	if codes[http.StatusTooManyRequests] == 0 {
+		t.Fatalf("no limit after a burst: %v", codes)
 	}
 }

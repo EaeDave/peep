@@ -213,7 +213,7 @@ pub async fn invite(
             url: joined.url,
             token: joined.token,
             still: Some(Still {
-                url: format!("{base}/rooms/{}/preview", joined.room),
+                url: format!("{base}/rooms/{}", joined.room),
                 secret: joined.pass.clone().unwrap_or(secret),
             }),
         },
@@ -233,7 +233,7 @@ pub async fn join(base: String, secret: String, code: String, name: String) -> R
         .post(format!("{base}/rooms/{code}/join"))
         .json(&serde_json::json!({ "name": name }));
     let still = Still {
-        url: format!("{base}/rooms/{code}/preview"),
+        url: format!("{base}/rooms/{code}"),
         secret: secret.clone(),
     };
     send::<Joined>(request, secret, true)
@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(invited.code, "ABC-DEF");
         assert_eq!(invited.pass.as_deref(), Some("pass.ABC-DEF.1.x"));
         let still = invited.join.still.unwrap();
-        assert_eq!(still.url, format!("{base}/rooms/ABC-DEF/preview"));
+        assert_eq!(still.url, format!("{base}/rooms/ABC-DEF"));
         assert_eq!(still.secret, "pass.ABC-DEF.1.x");
 
         // Sala aberta ou fixa: sem passe, as requisições dela vão com a chave.
