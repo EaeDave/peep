@@ -64,6 +64,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/native
+          # Lê o cache do main (native-teste); cache de tag não serve a mais ninguém.
+          shared-key: ${{ runner.os }}-release
+          save-if: false
 
       - run: cargo build --release --locked --bin peep
         working-directory: apps/native
