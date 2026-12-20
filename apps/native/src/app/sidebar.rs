@@ -689,7 +689,7 @@ impl Peep {
                 ))
             })
             // Com o som desligado o microfone também está: os dois ícones, como no Discord.
-            .when(!face.mic || face.deafened, |row| {
+            .when(!bot && (!face.mic || face.deafened), |row| {
                 row.child(Icon::new(IconName::MicOff).small().text_color(muted))
             })
             .when(face.deafened, |row| {
@@ -760,7 +760,7 @@ impl Peep {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(Icon::new(IconName::Signal).text_color(rgb(color)))
+                            .child(Icon::new(IconName::Signal).size_5().text_color(rgb(color)))
                             .child(div().font_bold().text_color(rgb(color)).child(state))
                             .children(ping.as_ref().map(|(ping, _)| {
                                 div()
@@ -773,7 +773,7 @@ impl Peep {
                     )
                     .child(
                         div()
-                            .pl(px(26.))
+                            .pl(px(28.))
                             .truncate()
                             .text_size(theme::TEXT_SMALL)
                             .text_color(muted)

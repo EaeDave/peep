@@ -205,8 +205,7 @@ fn ping<'a>(stats: impl Iterator<Item = &'a RtcStats>, before: Packets) -> (Opti
     for stat in stats {
         match stat {
             RtcStats::CandidatePair(pair)
-                if pair.candidate_pair.nominated
-                    && pair.candidate_pair.current_round_trip_time > 0.0 =>
+                if pair.candidate_pair.nominated && pair.candidate_pair.responses_received > 0 =>
             {
                 rtt.get_or_insert(pair.candidate_pair.current_round_trip_time);
             }
@@ -1457,6 +1456,7 @@ mod tests {
         let mut pair = CandidatePairStats::default();
         pair.candidate_pair.nominated = true;
         pair.candidate_pair.current_round_trip_time = 0.0384;
+        pair.candidate_pair.responses_received = 3;
         // Um par de reserva, não escolhido, não conta.
         let mut spare = CandidatePairStats::default();
         spare.candidate_pair.current_round_trip_time = 0.5;
@@ -1481,6 +1481,14 @@ mod tests {
         );
         // Antes de o par medir, nada.
         assert_eq!(ping([inbound(0, 5)].iter(), Packets::default()).0, None);
+        // No mesmo computador a ida e volta arredonda para 0 e ainda é medida.
+        let mut local = CandidatePairStats::default();
+        local.candidate_pair.nominated = true;
+        local.candidate_pair.responses_received = 1;
+        assert_eq!(
+            ping([RtcStats::CandidatePair(local)].iter(), Packets::default()).0,
+            Some(Ping { ms: 0, loss: 0.0 })
+        );
     }
 
     #[test]
