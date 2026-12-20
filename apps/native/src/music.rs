@@ -305,7 +305,9 @@ impl Refusal {
             }
             Refusal::Status(StatusCode::FORBIDDEN) => "Só quem está na sala pede música",
             Refusal::Status(StatusCode::UNAUTHORIZED) => "Chave recusada pelo Peep Music",
-            Refusal::Status(StatusCode::TOO_MANY_REQUESTS) => "Muitos pedidos seguidos",
+            Refusal::Status(StatusCode::TOO_MANY_REQUESTS) => "Muitos pedidos, espere um pouco",
+            // O upload trata o 409 como sucesso; nas outras rotas é a fila cheia.
+            Refusal::Status(StatusCode::CONFLICT) => "A fila está cheia (50 músicas)",
             Refusal::Status(_) => "O Peep Music recusou",
         }
     }
@@ -363,6 +365,12 @@ impl Server {
         send(self.room_post(action, body)).await.map(drop)
     }
 
+    /// Continua a pausa, como o `/play` sozinho: pode pedir o arquivo daqui.
+    pub async fn resume(self: Arc<Self>) -> Result<Option<String>, Refusal> {
+        let body = serde_json::json!({ "identity": self.identity });
+        needed(send(self.room_post("resume", body)).await?, None).await
+    }
+
     pub async fn seek(self: Arc<Self>, position_ms: u64) -> Result<(), Refusal> {
         let body = serde_json::json!({ "identity": self.identity, "positionMs": position_ms });
         send(self.room_post("seek", body)).await.map(drop)
@@ -412,6 +420,7 @@ impl Server {
     pub async fn state(self: Arc<Self>) -> Result<State, Refusal> {
         let request = HTTP
             .get(format!("{}/rooms/{}", self.url, self.code))
+            .query(&[("identity", &self.identity)])
             .bearer_auth(&self.secret);
         let bytes = send(request)
             .await?

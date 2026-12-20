@@ -285,12 +285,22 @@ impl Music {
     }
 
     fn redownload(&mut self, id: String, cx: &mut Context<Self>) {
-        let server = self.server.clone();
+        self.ask(self.server.clone().redownload(id), cx);
+    }
+
+    fn resume(&mut self, cx: &mut Context<Self>) {
+        self.ask(self.server.clone().resume(), cx);
+    }
+
+    /// Uma chamada que pode pedir o arquivo daqui (`/redownload`, `/resume`).
+    fn ask(
+        &mut self,
+        work: impl Future<Output = Result<Option<String>, Refusal>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let started = Instant::now();
         cx.spawn(async move |this, cx| {
-            let answer = on_runtime(server.redownload(id))
-                .await
-                .unwrap_or(Err(Refusal::Offline));
+            let answer = on_runtime(work).await.unwrap_or(Err(Refusal::Offline));
             this.update(cx, |this, cx| this.answered(answer, None, started, cx))
                 .ok();
         })
@@ -716,7 +726,11 @@ fn play_button(id: &'static str, paused: bool, music: &WeakEntity<Music>) -> But
         }))
         .tooltip(if paused { "Continuar" } else { "Pausar" })
         .on_click(on(music, move |music, cx| {
-            music.control(if paused { "resume" } else { "pause" }, cx)
+            if paused {
+                music.resume(cx)
+            } else {
+                music.control("pause", cx)
+            }
         }))
 }
 
