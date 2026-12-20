@@ -44,6 +44,7 @@ use livekit::rtc_engine::EngineError;
 use livekit::track::VideoQuality;
 use livekit::webrtc::audio_source::RtcAudioSource;
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
+use livekit::webrtc::stats::RtcStats;
 use livekit::{DataPacket, DisconnectReason};
 use livekit_signaling::SignalError;
 use tokio::sync::{mpsc, watch};
@@ -175,6 +176,83 @@ pub struct Member {
     pub deafened: bool,
     /// O emoji que a pessoa escolheu; vazio sem emoji.
     pub emoji: String,
+    /// Quando entrou na sala, em milissegundos desde 1970 (o `joined_at` do LiveKit).
+    pub joined_at: i64,
+}
+
+/// Como está a conexão com o servidor de mídia agora.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ping {
+    /// Ida e volta até o servidor.
+    pub ms: u32,
+    /// Pacotes recebidos que se perderam desde a última medida, de 0 a 1.
+    pub loss: f32,
+}
+
+/// Pacotes perdidos e recebidos de cada trilha recebida (pelo ssrc): a perda é a diferença entre
+/// duas medidas, só das trilhas presentes nas duas.
+type Packets = HashMap<u32, (i64, u64)>;
+
+/// O ping a partir das estatísticas do WebRTC: a ida e volta do par de candidatos que cada
+/// transporte escolheu e a perda desde `before`. `None` enquanto o par ainda não mediu nada.
+fn ping<'a>(
+    stats: impl Iterator<Item = &'a RtcStats> + Clone,
+    before: &Packets,
+) -> (Option<Ping>, Packets) {
+    let selected: Vec<&str> = stats
+        .clone()
+        .filter_map(|stat| match stat {
+            RtcStats::Transport(transport) => {
+                Some(transport.transport.selected_candidate_pair_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut rtt = None;
+    let mut now = Packets::new();
+    for stat in stats {
+        match stat {
+            RtcStats::CandidatePair(pair)
+                if selected.contains(&pair.rtc.id.as_str())
+                    && pair.candidate_pair.responses_received > 0 =>
+            {
+                rtt.get_or_insert(pair.candidate_pair.current_round_trip_time);
+            }
+            RtcStats::InboundRtp(inbound) => {
+                now.insert(
+                    inbound.stream.ssrc,
+                    (
+                        inbound.received.packets_lost.max(0),
+                        inbound.received.packets_received,
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+    let (mut lost, mut received) = (0.0, 0.0);
+    for (ssrc, (now_lost, now_received)) in &now {
+        if let Some((was_lost, was_received)) = before.get(ssrc) {
+            lost += (now_lost - was_lost).max(0) as f64;
+            received += now_received.saturating_sub(*was_received) as f64;
+        }
+    }
+    let loss = if lost + received > 0.0 {
+        (lost / (lost + received)) as f32
+    } else {
+        0.0
+    };
+    let ping = rtt.map(|rtt| Ping {
+        ms: (rtt * 1000.0).round() as u32,
+        loss,
+    });
+    (ping, now)
+}
+
+/// O host do endereço do LiveKit, para a dica da conexão.
+fn host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest).to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +276,10 @@ pub struct Snapshot {
     /// O último problema com tela, som da tela ou câmera, numerado para a janela avisar cada um
     /// uma vez só.
     pub media_error: Option<(u64, String)>,
+    /// `None` até a primeira medida com a sala conectada.
+    pub ping: Option<Ping>,
+    /// O host do servidor de mídia.
+    pub server: String,
 }
 
 /// O que transmitir da tela.
@@ -343,6 +425,8 @@ impl Session {
             sharing: None,
             camera: false,
             media_error: None,
+            ping: None,
+            server: host(&join.url),
         });
         RUNTIME.spawn(async move {
             let (faults, lost) = mpsc::unbounded_channel();
@@ -353,6 +437,7 @@ impl Session {
                 snapshot.members.clear();
                 snapshot.sharing = None;
                 snapshot.camera = false;
+                snapshot.ping = None;
             });
         });
         Self {
@@ -539,6 +624,8 @@ struct Watching {
 
 /// De quanto em quanto tempo o `Snapshot` pode mudar: 20 vezes por segundo.
 const TICK: Duration = Duration::from_millis(50);
+/// De quanto em quanto tempo o ping é medido.
+const PING_EVERY: Duration = Duration::from_secs(2);
 const LOST: &str = "Conexão com a sala caiu";
 const REFUSED: &str = "Entrada recusada";
 
@@ -993,6 +1080,9 @@ impl Engine {
         // Um quadro do tom a cada 10 ms. Atrasou, manda os que faltam em seguida: o ritmo médio
         // é o que importa para quem recebe.
         let mut beat = tokio::time::interval(Duration::from_millis(10));
+        let mut measure = tokio::time::interval(PING_EVERY);
+        measure.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut packets = Packets::new();
         loop {
             tokio::select! {
                 command = commands.recv() => {
@@ -1078,6 +1168,21 @@ impl Engine {
                         dirty = self.refresh(room, &mut levels);
                     }
                     self.sync_source_size();
+                    continue;
+                }
+                _ = measure.tick() => {
+                    if let Ok(stats) = room.get_stats().await {
+                        let all = stats.subscriber_stats.iter().chain(&stats.publisher_stats);
+                        let (now, counted) = ping(all, &packets);
+                        packets = counted;
+                        self.state.send_if_modified(|snapshot| {
+                            let changed = snapshot.ping != now;
+                            if changed {
+                                snapshot.ping = now;
+                            }
+                            changed
+                        });
+                    }
                     continue;
                 }
                 _ = beat.tick(), if tone.is_some() => {
@@ -1296,6 +1401,7 @@ fn member(participant: &Participant, me: bool, voice: (f32, bool), volumes: (f32
         emoji: attributes
             .get(EMOJI)
             .map_or_else(String::new, |emoji| clean_emoji(emoji)),
+        joined_at: participant.joined_at(),
         speaking: voice.1,
         // Em centésimos: diferença menor que isso não vale redesenhar.
         level: (voice.0 * 100.0).round() / 100.0,
@@ -1359,7 +1465,66 @@ mod tests {
             watching: None,
             deafened: false,
             emoji: String::new(),
+            joined_at: 0,
         }
+    }
+
+    #[test]
+    fn ping_is_the_chosen_pair_round_trip_and_the_loss_since_the_last_measure() {
+        use livekit::webrtc::stats::{CandidatePairStats, InboundRtpStats, TransportStats};
+        let pair = |id: &str, rtt, responses| {
+            let mut pair = CandidatePairStats::default();
+            pair.rtc.id = id.to_owned();
+            pair.candidate_pair.current_round_trip_time = rtt;
+            pair.candidate_pair.responses_received = responses;
+            RtcStats::CandidatePair(pair)
+        };
+        let mut transport = TransportStats::default();
+        transport.transport.selected_candidate_pair_id = "escolhido".to_owned();
+        let transport = RtcStats::Transport(transport);
+        let inbound = |ssrc, lost, received| {
+            let mut stats = InboundRtpStats::default();
+            stats.stream.ssrc = ssrc;
+            stats.received.packets_lost = lost;
+            stats.received.packets_received = received;
+            RtcStats::InboundRtp(stats)
+        };
+        // Um par de reserva, não escolhido, não conta; sem medida anterior, a perda é 0.
+        let first = [
+            transport.clone(),
+            pair("reserva", 0.5, 9),
+            pair("escolhido", 0.0384, 3),
+            inbound(1, 10, 990),
+            inbound(2, 0, 500),
+        ];
+        let (now, counted) = ping(first.iter(), &Packets::new());
+        assert_eq!(now, Some(Ping { ms: 38, loss: 0.0 }));
+        // Na medida seguinte só conta o que mudou: 10 perdidos em mais 1000. A trilha 2 saiu e
+        // não vira perda.
+        let second = [
+            transport.clone(),
+            pair("escolhido", 0.0384, 4),
+            inbound(1, 20, 1980),
+        ];
+        assert_eq!(
+            ping(second.iter(), &counted).0,
+            Some(Ping { ms: 38, loss: 0.01 })
+        );
+        // Antes de o par medir, nada.
+        let unmeasured = [transport.clone(), pair("escolhido", 0.0, 0)];
+        assert_eq!(ping(unmeasured.iter(), &Packets::new()).0, None);
+        // No mesmo computador a ida e volta arredonda para 0 e ainda é medida.
+        let local = [transport, pair("escolhido", 0.0, 1)];
+        assert_eq!(
+            ping(local.iter(), &Packets::new()).0,
+            Some(Ping { ms: 0, loss: 0.0 })
+        );
+    }
+
+    #[test]
+    fn the_server_tip_shows_only_the_host() {
+        assert_eq!(host("wss://lk.galera.com/rtc"), "lk.galera.com");
+        assert_eq!(host("ws://127.0.0.1:7880"), "127.0.0.1:7880");
     }
 
     #[test]

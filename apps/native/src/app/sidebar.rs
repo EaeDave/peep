@@ -3,29 +3,31 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::transition;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::slider::Slider;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
     h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Pixels, RenderImage, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Task, Window, div, img, prelude::FluentBuilder as _, px, rgb,
+    Anchor, AnyElement, App, Context, Div, ElementId, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, Pixels, RenderImage, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, div, img,
+    prelude::FluentBuilder as _, px, rgb,
 };
 
+use super::card::face_avatar;
 use super::{
     Active, Face, Peep, RAIL, SIDEBAR, Section, ToggleCamera, ToggleMuted, ToggleScreen, avatar,
-    faces, live_badge, people, tint,
+    faces, halo, live_badge, people, tint,
 };
 use crate::api::{self, Room, Server};
 use crate::music;
@@ -56,6 +58,96 @@ impl Thumb {
             window.drop_image(image).ok();
         }
     }
+}
+
+/// Quanto de uma linha da lateral aparece enquanto ela entra (`present`) ou sai da lista.
+#[derive(Clone, Copy)]
+struct Shown {
+    progress: f32,
+    present: bool,
+}
+
+/// Uma linha que a lateral lembra para animar quem sai depois que ele já saiu da lista.
+#[derive(Clone)]
+struct Kept<T> {
+    item: T,
+    present: bool,
+    /// Quando entrou ou saiu.
+    since: Instant,
+}
+
+/// `now` com os que acabaram de sair, cada um no lugar em que estava, e quanto de cada um
+/// aparece: quem chega abre e quem sai fecha em `theme::MOTION`. Na primeira vez a lista já
+/// aparece inteira.
+fn arriving<T: Clone + 'static>(
+    id: impl Into<ElementId>,
+    now: Vec<T>,
+    key: impl Fn(&T) -> String,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<(T, Shown)> {
+    let state = window.use_keyed_state(id, cx, |_, _| None::<Vec<Kept<T>>>);
+    let at = Instant::now();
+    let still = cx.reduce_motion();
+    let before = state.read(cx).clone();
+    let first = before.is_none();
+    let before = before.unwrap_or_default();
+    let settled = at.checked_sub(theme::MOTION).unwrap_or(at);
+    let mut kept: Vec<Kept<T>> = now
+        .into_iter()
+        .map(|item| {
+            let since = match before.iter().find(|old| key(&old.item) == key(&item)) {
+                Some(old) if old.present => old.since,
+                // Voltou enquanto saía, ou chegou agora.
+                Some(_) => at,
+                None if first => settled,
+                None => at,
+            };
+            Kept {
+                item,
+                present: true,
+                since,
+            }
+        })
+        .collect();
+    for (index, old) in before.into_iter().enumerate() {
+        if kept.iter().any(|shown| key(&shown.item) == key(&old.item)) {
+            continue;
+        }
+        let since = if old.present { at } else { old.since };
+        if still || at.saturating_duration_since(since) >= theme::MOTION {
+            continue;
+        }
+        let index = index.min(kept.len());
+        kept.insert(
+            index,
+            Kept {
+                present: false,
+                since,
+                ..old
+            },
+        );
+    }
+    let mut moving = false;
+    let shown = kept
+        .iter()
+        .map(|row| {
+            let left = theme::fade_out(at.saturating_duration_since(row.since), theme::MOTION);
+            moving |= left > 0.;
+            let progress = match (still, row.present) {
+                (true, _) => 1.,
+                (false, true) => 1. - left,
+                (false, false) => left,
+            };
+            let present = row.present;
+            (row.item.clone(), Shown { progress, present })
+        })
+        .collect();
+    if moving && !still {
+        window.request_animation_frame();
+    }
+    state.update(cx, |state, _| *state = Some(kept));
+    shown
 }
 
 /// O JPEG da room-api pronto para desenhar.
@@ -263,17 +355,37 @@ impl Peep {
                         });
                     }
                 }
-                let blocks: Vec<_> = server
+                let (fixed, now): (Vec<Room>, Vec<Room>) = server
                     .rooms
                     .iter()
                     .chain(&unlisted)
-                    .map(|room| self.room_block(room, rail, window, cx))
-                    .collect();
-                v_flex()
-                    .gap_1()
-                    .opacity(appear)
-                    .children(blocks)
-                    .into_any_element()
+                    .cloned()
+                    .partition(|room| room.fixed);
+                let mut list = v_flex().gap_1().opacity(appear);
+                for (section, rooms) in [("FIXAS", fixed), ("AGORA", now)] {
+                    let fixed = section == "FIXAS";
+                    let blocks: Vec<AnyElement> =
+                        arriving(section, rooms, |room| room.code.clone(), window, cx)
+                            .into_iter()
+                            .map(|(room, shown)| self.room_block(&room, shown, rail, window, cx))
+                            .collect();
+                    if rail {
+                        list = list.children(blocks);
+                        continue;
+                    }
+                    if fixed && blocks.is_empty() {
+                        continue;
+                    }
+                    let label = h_flex()
+                        .h(theme::HEIGHT_SM)
+                        .justify_between()
+                        .pl_2()
+                        .when(!fixed, |label| label.mt_3())
+                        .child(theme::section_label(section))
+                        .when(!fixed, |label| label.child(self.new_room_button(cx)));
+                    list = list.child(label).children(blocks);
+                }
+                list.into_any_element()
             }
         };
         // Botão de verdade: entra no Tab e abre com Enter. O menu troca entre os servidores
@@ -325,13 +437,6 @@ impl Peep {
                     this.open_connect(window, cx)
                 }))
         };
-        let create = Button::new("criar-sala")
-            .active(theme::sink)
-            .ghost()
-            .small()
-            .icon(Icon::new(IconName::Plus))
-            .tooltip("Criar sala")
-            .dropdown_menu(self.create_menu(cx));
         v_flex()
             .w(if rail { RAIL } else { SIDEBAR })
             .h_full()
@@ -366,15 +471,14 @@ impl Peep {
                     .flex_1()
                     .overflow_y_scroll()
                     .p_2()
-                    .child(if rail {
-                        h_flex().justify_center().pb_1().child(create)
-                    } else {
-                        h_flex()
-                            .justify_between()
-                            .pl_2()
-                            .pb_1()
-                            .child(theme::section_label("Salas"))
-                            .child(create)
+                    .when(!rail, |list| list.px_3())
+                    .when(rail, |list| {
+                        list.child(
+                            h_flex()
+                                .justify_center()
+                                .pb_1()
+                                .child(self.new_room_button(cx)),
+                        )
                     })
                     .child(rooms),
             )
@@ -384,11 +488,23 @@ impl Peep {
             .child(self.user(rail, window, cx))
     }
 
+    fn new_room_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("criar-sala")
+            .active(theme::sink)
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Plus))
+            .tooltip("Criar sala")
+            .dropdown_menu(self.create_menu(cx))
+    }
+
     /// Uma sala da lista e quem está nela. A sala aberta mostra as pessoas como o motor vê, ao
-    /// vivo; as outras, como a última consulta trouxe.
+    /// vivo; as outras, como a última consulta trouxe. `shown` é quanto da sala aparece enquanto
+    /// ela entra ou sai da lista.
     fn room_block(
         &self,
         room: &Room,
+        shown: Shown,
         rail: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -406,6 +522,15 @@ impl Peep {
             .selected(open.is_some())
             .on_click(cx.listener(move |this, _, _, cx| this.enter(code.clone(), cx)));
         let private = self.private_of(&room.code).is_some();
+        // A temporária vazia esmaece e, quando o servidor a fecha, some com fade.
+        let empty = !room.fixed && !private && open.is_none() && faces.is_empty();
+        let fade = transition(
+            (SharedString::from(room.code.clone()), "vazia"),
+            if empty { theme::EMPTY_ROOM } else { 1. },
+            theme::motion(theme::MOTION_SLOW),
+            window,
+            cx,
+        ) * shown.progress;
         // A aberta já tem o nome do jeito que o motor vê; a privada só aparece pelo código.
         let label: SharedString = match open {
             Some(open) => open.label.clone(),
@@ -422,6 +547,7 @@ impl Peep {
         if rail {
             return enter
                 .size(theme::HEIGHT_LG)
+                .opacity(fade)
                 .tooltip(label.clone())
                 // A contagem ao lado do ícone: com dois dígitos, sobreposta, ela era cortada.
                 .child(
@@ -445,16 +571,24 @@ impl Peep {
             .text_left()
             .text_size(theme::TEXT_STRONG)
             .when(open.is_some(), |label| label.font_bold())
-            .when(faces.is_empty() && open.is_none(), |label| {
-                label.text_color(muted)
-            })
             .child(label);
         let mut people = Vec::new();
-        for face in &faces {
-            people.push(self.person(face, open, window, cx));
-            if open.is_none() && face.screen {
-                people.extend(self.thumb(&room.code, face, cx));
-            }
+        let key = SharedString::from(format!("pessoas-{}", room.code));
+        for (face, shown) in arriving(key, faces, |face| face.identity.to_string(), window, cx) {
+            let thumb = (open.is_none() && face.screen)
+                .then(|| self.thumb(&room.code, &face, cx))
+                .flatten()
+                .map(|thumb| {
+                    div()
+                        .opacity(shown.progress)
+                        .when(!shown.present, |thumb| {
+                            thumb.h(THUMB.height * shown.progress).overflow_hidden()
+                        })
+                        .child(thumb)
+                        .into_any_element()
+                });
+            people.push(self.person(&face, shown, open, window, cx));
+            people.extend(thumb);
         }
         // A sala em que acabei de entrar acende e apaga.
         let glow = open.filter(|_| !cx.reduce_motion()).map_or(0., |open| {
@@ -465,6 +599,10 @@ impl Peep {
         }
         let action = cx.theme().primary;
         v_flex()
+            .opacity(fade)
+            .when(!shown.present, |block| {
+                block.h(theme::HEIGHT_MD * shown.progress).overflow_hidden()
+            })
             .child(
                 div()
                     .relative()
@@ -492,23 +630,19 @@ impl Peep {
             .into_any_element()
     }
 
-    /// Uma pessoa numa sala da lista. Na sala aberta, clicar em outra pessoa abre o menu dela.
+    /// Uma pessoa numa sala da lista; abre e fecha a altura quando entra e sai (`shown`). Na
+    /// sala aberta, clicar abre o cartão dela.
     fn person(
         &self,
         face: &Face,
+        shown: Shown,
         open: Option<&Active>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, background) = (theme.muted_foreground, theme.background);
-        // O Peep Music: robô no lugar das iniciais, e a música no lugar do nome.
+        let (muted, action) = (theme.muted_foreground, theme.primary);
         let bot = face.identity == music::BOT;
-        let name = if bot {
-            music::bot_label(open.and_then(|open| open.music.as_ref()), cx)
-        } else {
-            face.name.clone()
-        };
         let ring = transition(
             (face.identity.clone(), "anel"),
             if face.speaking { 1. } else { 0. },
@@ -516,6 +650,31 @@ impl Peep {
             window,
             cx,
         );
+        // O Peep Music: o nome na cor de ação e a música tocando ao lado.
+        let name = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                div()
+                    .truncate()
+                    .text_left()
+                    .when(bot, |name| name.text_color(action))
+                    .when(face.me, |name| name.font_medium())
+                    .child(face.name.clone()),
+            )
+            .when(bot, |name| {
+                name.children(
+                    music::bot_title(open.and_then(|open| open.music.as_ref()), cx).map(|title| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::TEXT_SMALL)
+                            .text_color(muted)
+                            .child(format!("· {title}"))
+                    }),
+                )
+            });
         let row = h_flex()
             .flex_1()
             .min_w_0()
@@ -523,31 +682,23 @@ impl Peep {
             .child(
                 // O anel fica fora do avatar para ele não mudar de tamanho quando alguém fala.
                 div()
-                    .p(px(2.))
+                    .p(px(1.))
                     .rounded_full()
                     .border_2()
                     .border_color(tint(theme::SPEAKING, ring))
-                    .child(if bot {
-                        div()
-                            .size(theme::AVATAR_ROW)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(IconName::Bot).small().text_color(muted))
-                    } else {
-                        avatar(&face.name, &face.emoji, theme::AVATAR_ROW)
-                    }),
+                    .shadow(halo(theme::SPEAKING, theme::HALO_ROW * ring, px(3.)))
+                    .child(face_avatar(face, theme::AVATAR_ROW, cx)),
             )
-            .child(div().flex_1().truncate().text_left().child(name))
+            .child(name)
             .when(face.screen, |row| {
                 row.child(live_badge(
                     SharedString::from(format!("ao-vivo-{}", face.identity)),
-                    background,
+                    false,
                     &face.viewers,
                 ))
             })
             // Com o som desligado o microfone também está: os dois ícones, como no Discord.
-            .when(!face.mic || face.deafened, |row| {
+            .when(!bot && (!face.mic || face.deafened), |row| {
                 row.child(Icon::new(IconName::MicOff).small().text_color(muted))
             })
             .when(face.deafened, |row| {
@@ -556,95 +707,39 @@ impl Peep {
             .when(face.camera, |row| {
                 row.child(Icon::new(IconName::Video).small().text_color(muted))
             });
-        let open = open.filter(|_| !face.me);
-        let Some(voice) = open.and_then(|open| self.volume(open, face, false, cx)) else {
+        let height = theme::HEIGHT_MD * shown.progress;
+        let Some(open) = open else {
             return row
-                .h(theme::HEIGHT_MD)
-                .pl(px(26.))
+                .h(height)
+                .opacity(shown.progress)
+                .overflow_hidden()
+                .pl_4()
                 .pr_2()
                 .into_any_element();
         };
-        let stream = open
-            .filter(|_| face.screen)
-            .and_then(|open| self.volume(open, face, true, cx));
-        let silenced = self.is_silenced(&face.name);
-        let (identity, name) = (face.identity.to_string(), face.name.to_string());
-        Popover::new(SharedString::from(format!("pessoa-{}", face.identity)))
-            .anchor(Anchor::TopLeft)
-            .trigger(
-                Button::new(SharedString::from(format!("abrir-{}", face.identity)))
-                    .active(theme::sink)
-                    .ghost()
-                    .w_full()
-                    .h(theme::HEIGHT_MD)
-                    .pl(px(26.))
-                    .pr_2()
-                    .child(row),
-            )
-            .child(
-                v_flex()
-                    .w(px(220.))
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(theme::TEXT_STRONG)
-                            .font_bold()
-                            .child(face.name.clone()),
-                    )
-                    .child(voice)
-                    .children(stream)
-                    .child(
-                        Checkbox::new(SharedString::from(format!("silenciar-{}", face.identity)))
-                            .label("Silenciar para mim")
-                            .checked(silenced)
-                            .on_click(cx.listener(move |this, silenced: &bool, _, cx| {
-                                this.set_silenced(&identity, &name, *silenced, cx)
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn is_silenced(&self, name: &str) -> bool {
-        self.config.silenced.iter().any(|silenced| silenced == name)
-    }
-
-    /// O controle de volume da voz de uma pessoa da sala ou, com `stream`, do som da tela dela.
-    pub(super) fn volume(
-        &self,
-        open: &Active,
-        face: &Face,
-        stream: bool,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        let (slider, _) = open.sliders.get(&(face.identity.to_string(), stream))?;
-        let percent = self.config.chosen_volume(&face.name, stream) * 100.;
-        Some(
-            v_flex()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(if stream {
-                            "Volume da transmissão"
-                        } else {
-                            "Volume"
-                        })
-                        .child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("{}%", percent.round() as u32)),
-                        ),
-                )
-                .child(Slider::new(slider).disabled(self.is_silenced(&face.name))),
-        )
+        let trigger = Button::new(SharedString::from(format!("abrir-{}", face.identity)))
+            .active(theme::sink)
+            .ghost()
+            .w_full()
+            .h(height)
+            .opacity(shown.progress)
+            .overflow_hidden()
+            .pl_4()
+            .pr_2()
+            .child(row);
+        let id = SharedString::from(format!("cartao-lateral-{}", face.identity));
+        self.person_card(id, face, open, Anchor::TopLeft, trigger, cx)
     }
 
     /// O painel da sala aberta: como está a conexão e o botão de sair.
     fn connected(&self, room: &Active, rail: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let (muted, line) = (theme.muted_foreground, theme.sidebar_border);
-        let (state, color) = match room.snapshot.as_ref().map(|snapshot| &snapshot.link) {
+        let snapshot = room.snapshot.as_ref();
+        let ping = snapshot
+            .filter(|snapshot| snapshot.link == Link::Connected)
+            .and_then(|snapshot| snapshot.ping.map(|ping| (ping, snapshot.server.clone())));
+        let (state, color) = match snapshot.map(|snapshot| &snapshot.link) {
             Some(Link::Connected) => ("Conectado", theme::SPEAKING),
             Some(Link::Reconnecting) => ("Reconectando", theme::WARNING),
             _ => ("Conectando", theme::WARNING),
@@ -659,31 +754,56 @@ impl Peep {
         if rail {
             return panel.justify_center().py_2().child(leave);
         }
+        let tip = ping.as_ref().map(|(ping, server)| {
+            let loss = format!("{:.1}", ping.loss * 100.).replace('.', ",");
+            SharedString::from(format!("Ping {} ms · perda {loss}% · {server}", ping.ms))
+        });
         let status = h_flex()
-            .gap_2()
-            .child(Icon::new(IconName::Signal).text_color(rgb(color)))
+            .gap_3()
+            .items_start()
             .child(
                 v_flex()
+                    .id("conexao")
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_bold().text_color(rgb(color)).child(state))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Icon::new(IconName::Signal).size_5().text_color(rgb(color)))
+                            .child(div().font_bold().text_color(rgb(color)).child(state))
+                            .children(ping.as_ref().map(|(ping, _)| {
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(theme::MONO_FONT)
+                                    .text_size(theme::TEXT_SECONDARY)
+                                    .text_color(muted)
+                                    .child(format!("· {} ms", ping.ms))
+                            })),
+                    )
                     .child(
                         div()
+                            .pl(px(28.))
                             .truncate()
                             .text_size(theme::TEXT_SMALL)
                             .text_color(muted)
                             .child(room.label.clone()),
-                    ),
+                    )
+                    .when_some(tip, |status, tip| {
+                        status
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    }),
             )
             .child(leave);
-        let snapshot = room.snapshot.as_ref();
         let ready = snapshot.is_some_and(|snapshot| snapshot.link == Link::Connected);
         let sharing = snapshot.and_then(|snapshot| snapshot.sharing);
         let camera = snapshot.is_some_and(|snapshot| snapshot.camera);
         let screen = Button::new("tela")
             .active(theme::sink)
-            .outline()
+            .secondary()
             .w_full()
+            .h(theme::HEIGHT_MD)
+            .text_size(theme::TEXT_SECONDARY)
+            .font_semibold()
             .icon(Icon::new(IconName::Monitor))
             .label("Tela")
             .disabled(!ready)
@@ -706,8 +826,11 @@ impl Peep {
         };
         let camera = Button::new("camera")
             .active(theme::sink)
-            .outline()
+            .secondary()
             .w_full()
+            .h(theme::HEIGHT_MD)
+            .text_size(theme::TEXT_SECONDARY)
+            .font_semibold()
             .icon(Icon::new(IconName::Video))
             .label("Câmera")
             .disabled(!ready || (!camera && !self.has_camera))
@@ -727,8 +850,9 @@ impl Peep {
             .border_t_1()
             .border_color(line)
             .px_3()
-            .py_2()
-            .gap_2()
+            .pt_3()
+            .pb_3()
+            .gap_3()
             .child(status)
             .child(
                 h_flex()
@@ -822,18 +946,30 @@ impl Peep {
                 .child(gear)
                 .child(me);
         }
+        let place = self.room.as_ref().map(|room| format!("em {}", room.label));
         panel
             .items_center()
             .h(theme::BAR)
-            .px_3()
-            .gap_2()
+            .px_4()
+            .gap_3()
             .child(me)
             .child(
-                div()
+                v_flex()
                     .flex_1()
-                    .truncate()
-                    .font_bold()
-                    .child(SharedString::from(&self.config.name)),
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_bold()
+                            .child(SharedString::from(&self.config.name)),
+                    )
+                    .children(place.map(|place| {
+                        div()
+                            .truncate()
+                            .text_size(theme::TEXT_LABEL)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(place)
+                    })),
             )
             .child(mic)
             .child(sound)

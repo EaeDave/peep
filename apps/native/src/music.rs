@@ -15,7 +15,7 @@ use std::time::Duration;
 use reqwest::{RequestBuilder, StatusCode, header};
 use serde::Deserialize;
 
-pub use self::panel::{Choose, Music, MusicEvent, bot_label, card, pill, popup};
+pub use self::panel::{Choose, Music, MusicEvent, bot_title, card, pill, popup};
 pub use self::search::stop_all;
 use crate::api::{HTTP, RUNTIME};
 
