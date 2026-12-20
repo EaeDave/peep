@@ -321,6 +321,7 @@ impl Peep {
                     })
                     .child(room.label.clone()),
             )
+            .children(self.update_ready_button(cx))
             .child(
                 Button::new("convite")
                     .ghost()

@@ -114,7 +114,6 @@ fn main() {
     if std::env::args_os().any(|arg| arg == "--atualizar") {
         update::from_terminal();
     }
-    update::start();
 
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
     // O sistema entrega o link `peep://` como argumento.
@@ -131,6 +130,9 @@ fn main() {
         match platform::single::claim(link.as_deref()) {
             Claim::First(incoming) => {
                 open_log_file();
+                // Antes de tudo: a versão pronta que ficou do último uso abre no lugar desta.
+                update::apply_on_launch();
+                update::start();
                 room::clean_leftover_sound();
                 // O yt-dlp e o Deno do Peep Music, logo depois de instalar ou atualizar.
                 music::tools::prepare();
@@ -193,9 +195,33 @@ fn main() {
             cx.spawn(async move |cx| {
                 while let Some(event) = tray_events.next().await {
                     cx.update(|cx| match event {
-                        tray::Event::Open(token) => open(token, cx),
+                        tray::Event::Open(token) => {
+                            update::check_soon();
+                            open(token, cx)
+                        }
                         tray::Event::ToggleAutostart => toggle_autostart(cx),
+                        tray::Event::Restart => {
+                            let rejoin = cx
+                                .global::<Shell>()
+                                .peep
+                                .as_ref()
+                                .and_then(|peep| peep.read(cx).rejoin_target());
+                            restart_for_update(rejoin, cx)
+                        }
+                        tray::Event::CheckUpdate => update::check_now(),
                         tray::Event::Quit => quit(cx),
+                    });
+                }
+            })
+            .detach();
+            let mut updates = update::state();
+            cx.spawn(async move |cx| {
+                while updates.changed().await.is_ok() {
+                    let state = updates.borrow_and_update().clone();
+                    cx.update(|cx| {
+                        if let Some(tray) = &cx.global::<Shell>().tray {
+                            tray.show_update(&state);
+                        }
                     });
                 }
             })
@@ -365,13 +391,35 @@ fn open_window(cx: &mut App) {
     cx.activate(true);
 }
 
-/// Fecha o app. Numa sala, o som de saída toca antes, como o cliente web faz ao fechar.
-fn quit(cx: &mut App) {
+/// O que tem de acontecer antes de o processo sair.
+fn shut_down(cx: &mut App) {
     music::stop_all();
     // Solto, o ícone sai da bandeja na hora (no Windows ficaria até passar o mouse por cima).
     cx.global_mut::<Shell>().tray = None;
     // O processo sai sem esperar a thread do som da tela, que tiraria a fonte virtual dele.
     room::release_sound();
+}
+
+/// Reabre o app na versão pronta. `rejoin` é a sala a que ele volta sozinho. Sem som de saída:
+/// a pessoa volta em seguida.
+pub fn restart_for_update(rejoin: Option<String>, cx: &mut App) {
+    let mut closed = false;
+    update::restart(rejoin.as_deref(), || {
+        shut_down(cx);
+        closed = true;
+    });
+    // A troca foi feita e só a abertura falhou: sem bandeja, o app fecha e a versão nova abre
+    // na próxima vez.
+    if closed {
+        cx.quit();
+    }
+}
+
+/// Fecha o app, com a versão pronta no lugar. Numa sala, o som de saída toca antes, como o
+/// cliente web faz ao fechar.
+fn quit(cx: &mut App) {
+    shut_down(cx);
+    update::apply_on_quit();
     let in_room = cx
         .global::<Shell>()
         .peep

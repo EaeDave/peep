@@ -153,6 +153,7 @@ impl Peep {
                             .font_semibold()
                             .child("Início"),
                     )
+                    .children(self.update_ready_button(cx))
                     .child(
                         Button::new("criar")
                             .primary()

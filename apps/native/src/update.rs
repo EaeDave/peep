@@ -1,27 +1,34 @@
-//! Atualização pelo GitHub: procura release nova ao abrir e a cada 5 h, e troca o executável
-//! quando a pessoa pede.
+//! Atualização pelo GitHub: procura release nova ao abrir, a cada hora e quando a janela abre
+//! pela bandeja; baixa e confere a versão nova sozinho e a deixa ao lado do executável.
 //!
-//! Quem chama [`install`] é a interface, e nunca com uma sala aberta: no fim o app fecha e abre a
-//! versão nova com os mesmos argumentos.
+//! A troca do executável acontece num clique ([`restart`]), no Sair ([`apply_on_quit`]) ou na
+//! próxima abertura ([`apply_on_launch`]), o que vier primeiro.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::api::RUNTIME;
 
-const EVERY: Duration = Duration::from_secs(5 * 60 * 60);
+/// A API anônima do GitHub aceita 60 pedidos por hora por IP: um por hora por app sobra.
+const EVERY: Duration = Duration::from_secs(60 * 60);
+/// Abrir a janela pela bandeja procura de novo, mas não mais que isto.
+const MIN_GAP: Duration = Duration::from_secs(10 * 60);
 const LATEST: &str = "https://api.github.com/repos/EaeDave/peep/releases/latest";
 /// A chave pública minisign das releases. O workflow de release confere as assinaturas com esta
 /// linha antes de publicar.
 const PUBLIC_KEY: &str = "RWTF6U2hBsVrOitUi7wiWUFw8xWBiM+z0B5Gsbspwvq4/6I2p0CpqhLZ";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// A versão conferida espera ao lado do executável com este nome até a troca.
+const STAGED_PREFIX: &str = ".peep-";
+const STAGED_SUFFIX: &str = ".novo";
+const PARTIAL_SUFFIX: &str = ".parte";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum UpdateState {
@@ -29,10 +36,10 @@ pub enum UpdateState {
     /// Sem atualização por aqui: a pasta do executável não é da pessoa (gerenciador de pacotes),
     /// não há build para este sistema, ou é um build de desenvolvimento sem servidor de teste.
     Disabled,
-    Available(String),
-    Downloading,
-    /// O executável já foi trocado e o app está reabrindo.
-    Ready,
+    /// Baixando e conferindo esta versão.
+    Downloading(String),
+    /// Esta versão passou na assinatura e espera ao lado do executável: falta reiniciar.
+    Ready(String),
     Failed(String),
 }
 
@@ -57,7 +64,10 @@ struct Asset {
 
 static STATE: LazyLock<watch::Sender<UpdateState>> =
     LazyLock::new(|| watch::channel(UpdateState::Idle).0);
-static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+/// Acorda a procura antes da hora.
+static WAKE: Notify = Notify::const_new();
+/// Quando a última procura começou.
+static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Também baixa o yt-dlp e o Deno do Peep Music: arquivos grandes do GitHub.
 pub(crate) static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -80,70 +90,118 @@ pub fn current() -> UpdateState {
     STATE.borrow().clone()
 }
 
-/// Procura agora e a cada 5 h.
+/// Procura agora, a cada [`EVERY`] e quando pedem ([`check_soon`], [`check_now`]).
 pub fn start() {
+    // Só em build de desenvolvimento: põe o ícone de pronta na tela sem baixar nada, para prints.
+    if cfg!(debug_assertions)
+        && let Ok(version) = std::env::var("PEEP_UPDATE_FAKE_READY")
+    {
+        STATE.send_replace(UpdateState::Ready(version));
+        return;
+    }
     let Some(source) = source() else {
         STATE.send_replace(UpdateState::Disabled);
         return;
     };
     RUNTIME.spawn(async move {
         loop {
-            if !matches!(current(), UpdateState::Downloading | UpdateState::Ready) {
-                match latest(&source).await {
-                    // Um clique em Atualizar durante a consulta já baixa: não volta a oferecer.
-                    Ok(Some(pending)) => {
-                        STATE.send_if_modified(|state| {
-                            let idle =
-                                !matches!(state, UpdateState::Downloading | UpdateState::Ready);
-                            if idle {
-                                *state = UpdateState::Available(pending.version.clone());
-                                *PENDING.lock().unwrap() = Some(pending);
-                            }
-                            idle
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(error) => log::warn!("atualização: {error:#}"),
-                }
+            check(&source).await;
+            tokio::select! {
+                () = tokio::time::sleep(EVERY) => {}
+                () = WAKE.notified() => {}
             }
-            tokio::time::sleep(EVERY).await;
         }
     });
 }
 
-/// Baixa a versão encontrada, troca o executável e reabre o app. Só fora de sala.
-pub fn install() {
-    let Some(pending) = PENDING.lock().unwrap().clone() else {
-        return;
-    };
-    let Some(source) = source() else {
-        return;
-    };
-    let started = STATE.send_if_modified(|state| {
-        let busy = matches!(state, UpdateState::Downloading | UpdateState::Ready);
-        if !busy {
-            *state = UpdateState::Downloading;
-        }
-        !busy
-    });
-    if !started {
+/// Procura de novo se a última procura foi há mais de [`MIN_GAP`].
+pub fn check_soon() {
+    if due(*LAST.lock().unwrap(), Instant::now()) {
+        WAKE.notify_one();
+    }
+}
+
+/// Procura de novo agora: a pessoa pediu.
+pub fn check_now() {
+    WAKE.notify_one();
+}
+
+/// Se uma procura pedida em `now` sai, sendo `last` o começo da anterior.
+fn due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|last| now.duration_since(last) >= MIN_GAP)
+}
+
+/// Uma rodada: procura, e com versão nova baixa e confere. Falha de rede espera a próxima.
+async fn check(source: &Source) {
+    if matches!(
+        current(),
+        UpdateState::Downloading(_) | UpdateState::Ready(_)
+    ) {
         return;
     }
-    RUNTIME.spawn(async move {
-        let error = match apply(&pending, &source.key).await {
-            Ok(exe) => {
-                STATE.send_replace(UpdateState::Ready);
-                anyhow::Error::new(relaunch(&exe)).context("a versão nova não abriu")
-            }
-            Err(error) => error,
-        };
-        log::error!("atualização: {error:#}");
-        STATE.send_replace(UpdateState::Failed(format!("{error:#}")));
-    });
+    *LAST.lock().unwrap() = Some(Instant::now());
+    let pending = match latest(source).await {
+        Ok(Some(pending)) => pending,
+        Ok(None) => {
+            STATE.send_replace(UpdateState::Idle);
+            return;
+        }
+        Err(error) => return log::warn!("atualização: {error:#}"),
+    };
+    STATE.send_replace(UpdateState::Downloading(pending.version.clone()));
+    let next = match download(&pending, &source.key).await {
+        Ok(()) => UpdateState::Ready(pending.version),
+        Err(error) => {
+            log::error!("atualização: {error:#}");
+            UpdateState::Failed(format!("{error:#}"))
+        }
+    };
+    STATE.send_replace(next);
 }
 
-/// `peep --atualizar`: o mesmo caminho do botão, pelo terminal e sem abrir a janela. A versão
-/// nova abre com os mesmos argumentos, então confere de novo e avisa que já é a mais nova.
+/// Troca o executável pela versão pronta e reabre o app; `before_exit` roda entre a troca e a
+/// abertura. `rejoin` é a sala a que a versão nova volta sozinha (o código, ou o link `peep://`
+/// da sala privada). Só volta se deu errado, com o estado em `Failed`.
+pub fn restart(rejoin: Option<&str>, before_exit: impl FnOnce()) {
+    let error = match swap_in_place() {
+        Ok(Some(exe)) => {
+            before_exit();
+            anyhow::Error::new(relaunch(&exe, false, rejoin)).context("a versão nova não abriu")
+        }
+        Ok(None) => anyhow::anyhow!("nenhuma versão pronta"),
+        Err(error) => error,
+    };
+    log::error!("atualização: {error:#}");
+    STATE.send_replace(UpdateState::Failed(format!("{error:#}")));
+}
+
+/// Ninguém clicou em reiniciar: a versão pronta entra ao sair do app.
+pub fn apply_on_quit() {
+    if let Err(error) = swap_in_place() {
+        log::error!("atualização ao sair: {error:#}");
+    }
+}
+
+/// Uma versão pronta que ficou para trás (o app caiu ou o sistema desligou): entra antes da
+/// janela abrir, e o app reabre já nela com os mesmos argumentos.
+pub fn apply_on_launch() {
+    match swap_in_place() {
+        Ok(Some(exe)) => {
+            let error = relaunch(&exe, true, None);
+            log::error!("atualização ao abrir: a versão nova não abriu: {error}");
+        }
+        Ok(None) => {}
+        Err(error) => log::error!("atualização ao abrir: {error:#}"),
+    }
+}
+
+/// A sala a que voltar, quando quem abriu este processo foi [`restart`].
+pub fn rejoin() -> Option<String> {
+    std::env::var(REJOIN).ok().filter(|room| !room.is_empty())
+}
+
+/// `peep --atualizar`: o mesmo caminho, pelo terminal e sem abrir a janela. A versão nova abre
+/// com os mesmos argumentos, então confere de novo e avisa que já é a mais nova.
 pub fn from_terminal() -> ! {
     // O exe do Windows é de janela: sem isto o que ele escreve não aparece no terminal.
     #[cfg(windows)]
@@ -164,8 +222,13 @@ pub fn from_terminal() -> ! {
         }
         Ok(Some(pending)) => {
             println!("Atualizando o Peep de {VERSION} para {}…", pending.version);
-            match RUNTIME.block_on(apply(&pending, &source.key)) {
-                Ok(exe) => anyhow::Error::new(relaunch(&exe)).context("a versão nova não abriu"),
+            match RUNTIME.block_on(download(&pending, &source.key)) {
+                Ok(()) => match swap_in_place() {
+                    Ok(Some(exe)) => anyhow::Error::new(relaunch(&exe, true, None))
+                        .context("a versão nova não abriu"),
+                    Ok(None) => anyhow::anyhow!("a versão baixada sumiu"),
+                    Err(error) => error,
+                },
                 Err(error) => error,
             }
         }
@@ -276,10 +339,10 @@ fn verify(binary: &[u8], signature: &str, version: &str, key: &str) -> anyhow::R
     Ok(())
 }
 
-/// Baixa, confere e troca o executável. Devolve o caminho dele para reabrir.
-async fn apply(pending: &Pending, key: &str) -> anyhow::Result<PathBuf> {
-    // Depois da troca o caminho do processo aponta para o arquivo velho.
+/// Baixa a versão e a deixa conferida ao lado do executável, para [`swap_in_place`].
+async fn download(pending: &Pending, key: &str) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
+    let dir = exe.parent().context("executável sem pasta")?;
     let get = |url: &str| HTTP.get(url).send();
     let signature = get(&pending.signature).await?.error_for_status()?;
     let signature = signature.text().await?;
@@ -288,30 +351,104 @@ async fn apply(pending: &Pending, key: &str) -> anyhow::Result<PathBuf> {
         .error_for_status()?
         .bytes()
         .await?;
-    verify(&binary, &signature, &pending.version, key)?;
-    let new = exe.with_file_name(format!(".peep-{}.novo", pending.version));
-    std::fs::write(&new, &binary)?;
-    let replaced = self_replace::self_replace(&new);
-    std::fs::remove_file(&new).ok();
-    replaced.context("o executável não foi trocado")?;
-    Ok(exe)
+    stage(dir, &pending.version, &binary, &signature, key)?;
+    Ok(())
 }
 
-/// Abre `exe` com os mesmos argumentos e fecha este processo. Só volta se não abriu.
+/// Guarda `binary` em `dir` como a versão `version` pronta, só se a assinatura confere. A cópia
+/// vai inteira para um nome provisório antes: um arquivo pronto nunca está pela metade.
+fn stage(
+    dir: &Path,
+    version: &str,
+    binary: &[u8],
+    signature: &str,
+    key: &str,
+) -> anyhow::Result<PathBuf> {
+    verify(binary, signature, version, key)?;
+    let partial = dir.join(format!("{STAGED_PREFIX}{version}{PARTIAL_SUFFIX}"));
+    std::fs::write(&partial, binary)?;
+    let ready = dir.join(format!("{STAGED_PREFIX}{version}{STAGED_SUFFIX}"));
+    std::fs::rename(&partial, &ready)?;
+    Ok(ready)
+}
+
+/// A versão pronta em `dir` mais nova que `current`. As outras prontas saem.
+// shortcut: um `.parte` de download interrompido fica na pasta até baixar a mesma versão de
+// novo; limpar aqui apagaria o de um download em curso.
+fn staged(dir: &Path, current: &str) -> Option<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let version = name
+                .strip_prefix(STAGED_PREFIX)?
+                .strip_suffix(STAGED_SUFFIX)?
+                .to_owned();
+            Some((version, entry.path()))
+        })
+        .collect();
+    found.sort_by_key(|(version, _)| parse(version));
+    let newest = found.pop()?;
+    for (_, old) in found {
+        std::fs::remove_file(old).ok();
+    }
+    let newer = parse(&newest.0).is_some_and(|version| Some(version) > parse(current));
+    if !newer {
+        std::fs::remove_file(&newest.1).ok();
+        return None;
+    }
+    Some(newest)
+}
+
+/// Troca o executável com `replace` pela versão pronta em `dir`, que sai de lá. Devolve a
+/// versão que entrou; `None` sem versão pronta.
+fn swap_staged(
+    dir: &Path,
+    current: &str,
+    replace: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> anyhow::Result<Option<String>> {
+    let Some((version, path)) = staged(dir, current) else {
+        return Ok(None);
+    };
+    let replaced = replace(&path);
+    std::fs::remove_file(&path).ok();
+    replaced.context("o executável não foi trocado")?;
+    Ok(Some(version))
+}
+
+/// Troca o executável deste processo pela versão pronta. Devolve o caminho dele para reabrir.
+fn swap_in_place() -> anyhow::Result<Option<PathBuf>> {
+    // Depois da troca o caminho do processo aponta para o arquivo velho.
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().context("executável sem pasta")?;
+    // No Windows o exe em uso não sai: o self_replace deixa a troca para quando ele fechar.
+    let swapped = swap_staged(dir, VERSION, |new| self_replace::self_replace(new))?;
+    Ok(swapped.map(|_| exe))
+}
+
 /// Marca a versão nova aberta por `relaunch`, que espera esta sair para ser o app.
 pub const RELAUNCHED: &str = "PEEP_ATUALIZADO";
+/// A sala a que a versão nova volta sozinha, levada por `relaunch`.
+const REJOIN: &str = "PEEP_VOLTAR_SALA";
 
-fn relaunch(exe: &Path) -> std::io::Error {
-    let child = Command::new(exe)
-        // Quem clicou em Atualizar quer a janela de volta, mesmo se o app subiu na bandeja.
+/// Abre `exe` com os mesmos argumentos e fecha este processo. Só volta se não abriu. Sem
+/// `keep_background` a janela volta, mesmo se o app subiu na bandeja: quem clicou quer vê-la.
+fn relaunch(exe: &Path, keep_background: bool, rejoin: Option<&str>) -> std::io::Error {
+    let mut command = Command::new(exe);
+    command
         .args(
             std::env::args_os()
                 .skip(1)
-                .filter(|arg| arg != "--background"),
+                .filter(|arg| keep_background || arg != "--background"),
         )
-        .env(RELAUNCHED, "1")
-        .spawn();
-    match child {
+        .env(RELAUNCHED, "1");
+    match rejoin {
+        Some(room) => command.env(REJOIN, room),
+        // Senão a sala de um reinício anterior passaria adiante.
+        None => command.env_remove(REJOIN),
+    };
+    match command.spawn() {
         Ok(_) => std::process::exit(0),
         Err(error) => error,
     }
@@ -379,5 +516,56 @@ XbfmccZxQ34XTdXiP3dg2jbWz1omHEdhUxSalZOFS4/BBcQ4vBkF5E0Jm+20DO2YfWMmPvHwaNeIg5zF
         assert!(verify(b"peep fixture!\n", SIGNATURE, "0.2.1", TEST_KEY).is_err());
         assert!(verify(SIGNED, SIGNATURE, "0.2.2", TEST_KEY).is_err());
         assert!(verify(SIGNED, SIGNATURE, "0.2.1", PUBLIC_KEY).is_err());
+    }
+
+    /// Uma pasta vazia só deste teste, no lugar da pasta do executável.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("peep-update-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_version_is_ready_only_after_its_signature_passes() {
+        let dir = folder("assinatura");
+        assert!(stage(&dir, "0.2.1", b"peep adulterado\n", SIGNATURE, TEST_KEY).is_err());
+        assert_eq!(staged(&dir, "0.2.0"), None);
+
+        let ready = stage(&dir, "0.2.1", SIGNED, SIGNATURE, TEST_KEY).unwrap();
+        assert_eq!(staged(&dir, "0.2.0"), Some(("0.2.1".into(), ready)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn quitting_swaps_in_the_ready_version_once() {
+        let dir = folder("sair");
+        let exe = dir.join("peep");
+        std::fs::write(&exe, b"velho").unwrap();
+        stage(&dir, "0.2.1", SIGNED, SIGNATURE, TEST_KEY).unwrap();
+        let swap = || swap_staged(&dir, "0.2.0", |new| std::fs::copy(new, &exe).map(drop));
+
+        assert_eq!(swap().unwrap(), Some("0.2.1".into()));
+        assert_eq!(std::fs::read(&exe).unwrap(), SIGNED);
+        assert_eq!(swap().unwrap(), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_ready_version_not_newer_than_this_one_is_dropped() {
+        let dir = folder("velha");
+        let ready = stage(&dir, "0.2.1", SIGNED, SIGNATURE, TEST_KEY).unwrap();
+        assert_eq!(staged(&dir, "0.2.1"), None);
+        assert!(!ready.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn checks_every_hour_and_opening_from_the_tray_waits_ten_minutes() {
+        assert_eq!(EVERY, Duration::from_secs(3600));
+        let last = Instant::now();
+        assert!(due(None, last));
+        assert!(!due(Some(last), last + Duration::from_secs(9 * 60)));
+        assert!(due(Some(last), last + Duration::from_secs(10 * 60)));
     }
 }
