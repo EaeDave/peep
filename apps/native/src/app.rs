@@ -1405,9 +1405,16 @@ impl Peep {
                     });
             }
         }
+        let bot_here = snapshot
+            .members
+            .iter()
+            .any(|member| member.identity == music::BOT);
         room.snapshot = Some(snapshot);
         room.refresh_column();
         self.sync_music(cx);
+        if let Some(music) = self.room.as_ref().and_then(|room| room.music.clone()) {
+            music.update(cx, |music, cx| music.set_bot_here(bot_here, cx));
+        }
         cx.notify();
     }
 

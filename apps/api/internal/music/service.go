@@ -315,6 +315,9 @@ func (s *Service) leave(rm *room, now time.Time, stopped bool) {
 		final, _ := json.Marshal(s.state(rm, now))
 		go func() {
 			b.SendState(final)
+			// shortcut: the reliable packet is only queued; closing at once dropped it. 500 ms
+			// covers a healthy link; the apps also clear the card when the bot leaves.
+			time.Sleep(500 * time.Millisecond)
 			b.Close()
 		}()
 	}
