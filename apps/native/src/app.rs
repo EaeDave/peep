@@ -596,6 +596,14 @@ impl Peep {
                 let mut answer = api::rooms(base.clone(), secret.clone()).await;
                 let alive = this.update(cx, |this, cx| {
                     if let Ok(server) = &mut answer {
+                        // A que o servidor já não lista não precisa mais ser escondida.
+                        this.former.retain(|identity| {
+                            server.rooms.iter().any(|room| {
+                                room.people
+                                    .iter()
+                                    .any(|person| &person.identity == identity)
+                            })
+                        });
                         for room in &mut server.rooms {
                             room.people
                                 .retain(|person| !this.former.contains(&person.identity));
