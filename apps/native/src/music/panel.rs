@@ -877,7 +877,7 @@ pub fn card(
                         )
                         .child(toggle)
                         .child(skip)
-                        .when(music.collapsed, |row| row.child(fold(true))),
+                        .child(fold(music.collapsed)),
                 )
                 .into_any_element(),
         );

@@ -1206,7 +1206,7 @@ impl Peep {
         volumes
             .keys()
             .chain(&self.config.silenced)
-            .map(|name| (name.clone(), self.config.volume_of("", name, stream)))
+            .map(|name| (name.clone(), self.config.volume_of(name, stream)))
             .collect()
     }
 
@@ -1390,9 +1390,7 @@ impl Peep {
         for member in snapshot.members.iter().filter(|member| !member.me) {
             for stream in [false, true] {
                 // O volume salvo é por nome: quem entra de novo volta com o volume que tinha.
-                let wanted = self
-                    .config
-                    .volume_of(&member.identity, &member.name, stream);
+                let wanted = self.config.volume_of(&member.name, stream);
                 let current = if stream {
                     member.stream_volume
                 } else {
@@ -1407,19 +1405,10 @@ impl Peep {
                         session.set_volume(&member.identity, wanted);
                     }
                 }
-                let saved = if stream {
-                    &self.config.stream_volumes
-                } else {
-                    &self.config.volumes
-                };
+                let percent = self.config.chosen_volume(&member.name, stream) * 100.;
                 room.sliders
                     .entry((member.identity.clone(), stream))
                     .or_insert_with(|| {
-                        let percent = saved
-                            .get(&member.name)
-                            .copied()
-                            .unwrap_or_else(|| crate::room::default_volume(&member.identity))
-                            * 100.;
                         let slider = cx.new(|_| {
                             SliderState::new()
                                 .min(0.)
@@ -1576,10 +1565,7 @@ impl Peep {
         let Some(room) = &self.room else {
             return;
         };
-        let percent = self
-            .config
-            .chosen_volume(music::BOT, self.bot_name(), false)
-            * 100.;
+        let percent = self.config.chosen_volume(self.bot_name(), false) * 100.;
         let card = room
             .music
             .as_ref()
@@ -1601,8 +1587,8 @@ impl Peep {
     /// Manda ao motor os volumes de `name` como estão na configuração, e guarda.
     fn push_volume(&mut self, identity: &str, name: &str, cx: &mut Context<Self>) {
         if let Some(session) = self.room.as_ref().and_then(|room| room.session.as_ref()) {
-            session.set_volume(identity, self.config.volume_of(identity, name, false));
-            session.set_stream_volume(identity, self.config.volume_of(identity, name, true));
+            session.set_volume(identity, self.config.volume_of(name, false));
+            session.set_stream_volume(identity, self.config.volume_of(name, true));
         }
         self.save_soon(cx);
         cx.notify();
@@ -2071,7 +2057,6 @@ mod tests {
         assert_eq!(events(Some(&before), &room), []);
         assert_eq!(events(Some(&room), &before), []);
         assert_eq!(people(&faces(&room.members)), 2);
-        assert_eq!(crate::room::default_volume(music::BOT), 1.);
     }
 
     #[test]

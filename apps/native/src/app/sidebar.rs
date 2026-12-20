@@ -588,16 +588,7 @@ impl Peep {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let (slider, _) = open.sliders.get(&(face.identity.to_string(), stream))?;
-        let volumes = if stream {
-            &self.config.stream_volumes
-        } else {
-            &self.config.volumes
-        };
-        let percent = volumes
-            .get(face.name.as_ref())
-            .copied()
-            .unwrap_or_else(|| crate::room::default_volume(&face.identity))
-            * 100.;
+        let percent = self.config.chosen_volume(&face.name, stream) * 100.;
         Some(
             v_flex()
                 .gap_2()
