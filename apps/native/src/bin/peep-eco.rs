@@ -10,8 +10,9 @@
 //! desligada não assina câmera nenhuma; com quatro câmeras, assina três na camada de baixo, e a
 //! tela segue nos mesmos fps.
 //!
-//! Depois, a sala privada: fora da lista, a Bia entra só com o link (sem a chave), ouve a Ana e
-//! fala no chat com a chave de convidado; trocar o link derruba o antigo e quem está dentro fica.
+//! Depois, a sala privada: fora da lista, o link sem a chave não abre nada; a Bia entra pelo
+//! link com a chave, ouve a Ana e fala no chat com o passe da sala; trocar o link derruba o
+//! antigo e quem está dentro fica.
 //!
 //! `peep-eco transmissao CÓDIGO`: só o Caio, transmitindo na sala até Ctrl+C, para conferir a
 //! janela.
@@ -147,7 +148,8 @@ async fn next_packet(
     tokio::time::timeout(LIMIT, found).await.ok().flatten()
 }
 
-/// A sala privada (PEEP-39): fora da lista, entrada só pelo link, e o Trocar link.
+/// A sala privada (PEEP-39, PEEP-45): fora da lista, entrada pelo link com a chave (nunca só um
+/// dos dois), e o Trocar link.
 async fn private(checks: &mut Checks) -> Result<()> {
     let (base, secret) = server();
     let created = post("/rooms", json!({ "name": "peep-eco", "private": true })).await?;
@@ -178,22 +180,28 @@ async fn private(checks: &mut Checks) -> Result<()> {
         volumes: HashMap::new(),
         stream_volumes: HashMap::new(),
     };
-    let entry = |name: &str| api::invite(base.clone(), link.clone(), name.to_owned());
+    let entry =
+        |name: &str| api::invite(base.clone(), secret.clone(), link.clone(), name.to_owned());
     let invited = |result: Result<api::Invited, api::Error>| {
         result.map_err(|error| anyhow::anyhow!("entrada pelo link recusada: {error:?}"))
     };
+    let keyless = api::invite(base.clone(), String::new(), link.clone(), "Caio".into()).await;
+    checks.check(
+        "o link sem a chave do servidor não abre a sala",
+        matches!(keyless, Err(api::Error::Key)),
+        format!("{:?}", keyless.err()),
+    );
     let ana_in = invited(entry("Ana").await)?;
     let ana = Session::start(ana_in.join, options(false, 440.0), tap().0);
     let mut ana_state = ana.snapshot();
     let mut ana_inbox = ana.data().context("sem dados da Ana")?;
-    // A Bia não tem a chave do servidor: só o link.
     let bia_in = invited(entry("Bia").await)?;
     checks.check(
-        "a Bia entra só com o link, como convidada",
-        bia_in.code == code && !bia_in.guest.is_empty(),
-        format!("sala {}, servidor {:?}", bia_in.code, bia_in.server_name),
+        "a Bia entra pelo link com a chave e recebe o passe da sala",
+        bia_in.code == code && bia_in.pass.as_ref().is_some_and(|pass| !pass.is_empty()),
+        format!("sala {}", bia_in.code),
     );
-    let bia_guest = bia_in.guest.clone();
+    let bia_pass = bia_in.pass.clone().unwrap_or_default();
     let (play, mut ear) = tap();
     let bia = Session::start(bia_in.join, options(true, 880.0), play);
     let mut state = bia.snapshot();
@@ -207,55 +215,67 @@ async fn private(checks: &mut Checks) -> Result<()> {
     let heard = listen(&mut ear.heard, 1.0).await;
     let (hz, level) = (peak(&heard), dbfs(&heard));
     checks.check(
-        "a convidada vê e ouve a Ana",
+        "a Bia vê e ouve a Ana",
         seen && (hz - 440.0).abs() <= 4.0 && level > -40.0,
         format!("pico em {hz:.0} Hz, {level:.1} dBFS"),
     );
 
     until(&mut ana_state, |s| named(s, "Bia").is_some()).await;
     let bia_id = state.borrow().members[0].identity.clone();
-    let status = chat_as(&bia_guest, &code, "Bia", &bia_id, "oi pelo link").await;
+    let status = chat_as(&bia_pass, &code, "Bia", &bia_id, "oi pelo link").await;
     let received = next_packet(&mut ana_inbox, "chat").await;
     checks.check(
-        "a convidada fala no chat com a chave de convidado",
+        "a Bia fala no chat com o passe da sala",
         status < 300
             && received.as_ref().is_some_and(|data| {
                 String::from_utf8_lossy(&data.payload).contains("oi pelo link")
             }),
         format!("status {status}"),
     );
-    let other = api::rooms(base.clone(), bia_guest.clone()).await;
-    let elsewhere = chat_as(&bia_guest, "ABC-DEF", "Bia", &bia_id, "x").await;
+    let other = api::rooms(base.clone(), bia_pass.clone()).await;
+    let elsewhere = chat_as(&bia_pass, "ABC-DEF", "Bia", &bia_id, "x").await;
     checks.check(
-        "a chave de convidado não lista salas nem serve em outra",
+        "o passe não lista salas nem serve em outra",
         matches!(other, Err(api::Error::Key)) && elsewhere == 401,
         format!("GET /rooms {:?}, outra sala {elsewhere}", other.err()),
     );
 
     let keyed = chat_as(&secret, &code, "Bia", &bia_id, "com a chave").await;
     checks.check(
-        "na sala privada a chave do servidor não vale, só a de convidado",
+        "na sala privada a chave do servidor sozinha não vale, só o passe",
         keyed == 404,
         format!("status {keyed}"),
     );
 
-    let rotated = api::new_link(base.clone(), ana_in.guest, code.clone())
+    let rotated = api::new_link(base.clone(), ana_in.pass.unwrap_or_default(), code.clone())
         .await
         .map_err(|error| anyhow::anyhow!("trocar link: {error:?}"))?;
-    let old = api::invite(base.clone(), link.clone(), "Caio".to_owned()).await;
-    let fresh = api::invite(base.clone(), rotated.link.clone(), "Caio".to_owned()).await;
+    let old = api::invite(
+        base.clone(),
+        secret.clone(),
+        link.clone(),
+        "Caio".to_owned(),
+    )
+    .await;
+    let fresh = api::invite(
+        base.clone(),
+        secret.clone(),
+        rotated.link.clone(),
+        "Caio".to_owned(),
+    )
+    .await;
     checks.check(
         "depois do Trocar link o antigo não entra e o novo entra",
         rotated.link != link && matches!(old, Err(api::Error::Missing)) && fresh.is_ok(),
         format!("antigo: {:?}", old.err()),
     );
-    let stale = chat_as(&bia_guest, &code, "Bia", &bia_id, "chave velha").await;
+    let stale = chat_as(&bia_pass, &code, "Bia", &bia_id, "chave velha").await;
     checks.check(
-        "a chave de convidado do link antigo para de valer",
+        "o passe do link antigo para de valer",
         stale == 401,
         format!("status {stale}"),
     );
-    // Quem está dentro sabe do link novo pela sala e pega a chave nova com ele.
+    // Quem está dentro sabe do link novo pela sala e pega o passe novo com ele.
     let told = next_packet(&mut bia_inbox, "peep.link").await;
     let told_link = told
         .as_ref()
@@ -269,13 +289,14 @@ async fn private(checks: &mut Checks) -> Result<()> {
     );
     let renewed = api::invite(
         base.clone(),
+        secret.clone(),
         told_link.unwrap_or_default(),
         "Bia".to_owned(),
     )
     .await;
-    let status = match &renewed {
-        Ok(renewed) => chat_as(&renewed.guest, &code, "Bia", &bia_id, "segui na sala").await,
-        Err(_) => 0,
+    let status = match renewed.ok().and_then(|renewed| renewed.pass) {
+        Some(pass) => chat_as(&pass, &code, "Bia", &bia_id, "segui na sala").await,
+        None => 0,
     };
     let received = next_packet(&mut ana_inbox, "chat").await;
     checks.check(

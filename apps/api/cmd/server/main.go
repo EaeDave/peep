@@ -32,11 +32,11 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
 	cfg := apihttp.Config{
-		APIKey:       mustEnv("LIVEKIT_API_KEY"),
-		APISecret:    mustEnv("LIVEKIT_API_SECRET"),
-		InviteSecret: mustEnv("INVITE_SECRET"),
-		PublicWSURL:  mustEnv("PUBLIC_LIVEKIT_WS_URL"),
-		ServerName:   os.Getenv("SERVER_NAME"),
+		APIKey:            mustEnv("LIVEKIT_API_KEY"),
+		APISecret:         mustEnv("LIVEKIT_API_SECRET"),
+		InviteSecret:      mustEnv("INVITE_SECRET"),
+		PublicWSURL:       mustEnv("PUBLIC_LIVEKIT_WS_URL"),
+		ServerName:        os.Getenv("SERVER_NAME"),
 		AdminUser:         os.Getenv("ADMIN_USER"),
 		AdminPassword:     os.Getenv("ADMIN_PASSWORD"),
 		DiscordWebhookURL: os.Getenv("DISCORD_WEBHOOK_URL"),

@@ -335,20 +335,6 @@ impl Config {
     }
 }
 
-/// Aceita o código como a pessoa digita (`kj7 29f`, `KJ729F`) e devolve `KJ7-29F`. Mesma regra
-/// da room-api.
-pub fn normalize_code(typed: &str) -> Option<String> {
-    const ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-    // Só ASCII: `ß` maiúsculo vira `SS` e daria outro código.
-    let code: String = typed
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '-'))
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    (code.len() == 6 && code.chars().all(|c| ALPHABET.contains(c)))
-        .then(|| format!("{}-{}", &code[..3], &code[3..]))
-}
-
 /// A chave do servidor vai em toda requisição: sem TLS, só para servidor na própria máquina.
 pub fn sends_key_in_clear(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
@@ -365,16 +351,6 @@ pub fn sends_key_in_clear(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn room_code_is_accepted_as_typed() {
-        assert_eq!(normalize_code("kj7 29f").as_deref(), Some("KJ7-29F"));
-        assert_eq!(normalize_code("KJ7-29F").as_deref(), Some("KJ7-29F"));
-        assert_eq!(normalize_code("KJ729"), None);
-        assert_eq!(normalize_code("KJ7-29O"), None); // O não está no alfabeto
-        assert_eq!(normalize_code("áb7-29f"), None);
-        assert_eq!(normalize_code("ß729F"), None);
-    }
 
     #[test]
     fn silenced_person_plays_at_zero_and_keeps_the_chosen_volume() {

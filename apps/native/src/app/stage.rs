@@ -10,7 +10,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
@@ -321,11 +322,9 @@ impl Peep {
                 Button::new("convite")
                     .ghost()
                     .icon(Icon::new(IconName::UserPlus))
-                    .tooltip(if private {
-                        "Copiar link"
-                    } else {
-                        "Copiar código da sala"
-                    })
+                    .tooltip("Copiar link")
+                    // A sala aberta só tem link depois que alguém entrou de fato.
+                    .disabled(!self.in_room())
                     .on_click(cx.listener(|this, _, window, cx| this.copy_invite(window, cx))),
             )
             .when(private, |bar| {

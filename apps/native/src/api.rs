@@ -84,7 +84,7 @@ async fn send<T: DeserializeOwned + Send + 'static>(
             log::warn!("room-api: {error}");
             Error::Offline
         };
-        // O link é a chave da entrada por convite: ela vai sem cabeçalho.
+        // Sem chave salva, vai sem cabeçalho: a room-api responde 401.
         let request = if secret.is_empty() {
             request
         } else {
@@ -130,57 +130,69 @@ pub async fn create(
     send(request, secret, false).await
 }
 
-/// O link novo de uma sala privada, e a chave de convidado que vale com ele.
+/// O link novo de uma sala privada, e o passe da sala que vale com ele.
 #[derive(Debug, Deserialize)]
 pub struct NewLink {
     pub link: String,
-    pub guest: String,
+    pub pass: String,
 }
 
-/// Troca o link da sala privada `code`: o antigo para de valer na hora, e a chave de convidado
-/// dele também.
-pub async fn new_link(base: String, secret: String, code: String) -> Result<NewLink, Error> {
+/// Troca o link da sala privada `code`: o antigo para de valer na hora, e o passe dele também.
+pub async fn new_link(base: String, pass: String, code: String) -> Result<NewLink, Error> {
     let request = HTTP.post(format!("{base}/rooms/{code}/link"));
-    send(request, secret, true).await
+    send(request, pass, true).await
 }
 
-/// A entrada pelo link de uma sala privada.
+/// O link atual da sala `code`, de qualquer tipo, para o Convidar.
+pub async fn room_link(base: String, secret: String, code: String) -> Result<String, Error> {
+    #[derive(Deserialize)]
+    struct Link {
+        link: String,
+    }
+    let request = HTTP.get(format!("{base}/rooms/{code}/link"));
+    send::<Link>(request, secret, true)
+        .await
+        .map(|got| got.link)
+}
+
+/// A entrada pelo link de uma sala.
 pub struct Invited {
     pub join: Join,
     pub code: String,
-    /// A chave de convidado: vale só nesta sala, e por um tempo.
-    pub guest: String,
-    pub server_name: String,
+    /// Só na sala privada: o passe que as requisições dela pedem, por um tempo.
+    pub pass: Option<String>,
 }
 
-/// Entra na sala do `link`, sem a chave do servidor.
-pub async fn invite(base: String, link: String, name: String) -> Result<Invited, Error> {
+/// Entra na sala do `link`, com a chave do servidor: o link só leva quem já tem a chave.
+pub async fn invite(
+    base: String,
+    secret: String,
+    link: String,
+    name: String,
+) -> Result<Invited, Error> {
     #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Joined {
         token: String,
         url: String,
         room: String,
-        guest: String,
         #[serde(default)]
-        server_name: String,
+        pass: Option<String>,
     }
     let request = HTTP
         .post(format!("{base}/invites/{link}/join"))
         .json(&serde_json::json!({ "name": name }));
-    let joined = send::<Joined>(request, String::new(), true).await?;
+    let joined = send::<Joined>(request, secret.clone(), true).await?;
     Ok(Invited {
         join: Join {
             url: joined.url,
             token: joined.token,
             still: Some(Still {
                 url: format!("{base}/rooms/{}/preview", joined.room),
-                secret: joined.guest.clone(),
+                secret: joined.pass.clone().unwrap_or(secret),
             }),
         },
         code: joined.room,
-        guest: joined.guest,
-        server_name: joined.server_name,
+        pass: joined.pass,
     })
 }
 
@@ -329,31 +341,51 @@ mod tests {
     }
 
     #[test]
-    fn joining_by_link_sends_no_key_and_reads_the_guest_key() {
-        let body = r#"{"token":"jwt","url":"ws://lk","room":"ABC-DEF","guest":"guest.ABC-DEF.1.x","serverName":"Galera","private":true}"#;
-        let (base, received) = serve(format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
+    fn joining_by_link_sends_the_key_and_reads_the_pass_of_a_private_room() {
+        let ok = |body: &str| {
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (base, received) = serve(ok(
+            r#"{"token":"jwt","url":"ws://lk","room":"ABC-DEF","pass":"pass.ABC-DEF.1.x","serverName":"Galera","private":true}"#,
         ));
-        let invited =
-            futures::executor::block_on(invite(base.clone(), "L1nk".into(), "Davi".into()))
-                .unwrap();
+        let invited = futures::executor::block_on(invite(
+            base.clone(),
+            "chave".into(),
+            "L1nk".into(),
+            "Davi".into(),
+        ))
+        .unwrap();
         let received = received.join().unwrap();
         assert!(received.starts_with("POST /invites/L1nk/join "));
-        assert!(!received.to_lowercase().contains("authorization"));
-        assert_eq!(
-            (invited.code.as_str(), invited.guest.as_str()),
-            ("ABC-DEF", "guest.ABC-DEF.1.x")
+        assert!(
+            received
+                .to_lowercase()
+                .contains("authorization: bearer chave")
         );
-        assert_eq!(invited.server_name, "Galera");
+        assert_eq!(invited.code, "ABC-DEF");
+        assert_eq!(invited.pass.as_deref(), Some("pass.ABC-DEF.1.x"));
         let still = invited.join.still.unwrap();
         assert_eq!(still.url, format!("{base}/rooms/ABC-DEF/preview"));
-        assert_eq!(still.secret, "guest.ABC-DEF.1.x");
+        assert_eq!(still.secret, "pass.ABC-DEF.1.x");
+
+        // Sala aberta ou fixa: sem passe, as requisições dela vão com a chave.
+        let (base, _) = serve(ok(
+            r#"{"token":"jwt","url":"ws://lk","room":"KJ7-29F","serverName":"Galera","private":false}"#,
+        ));
+        let open =
+            futures::executor::block_on(invite(base, "chave".into(), "L2nk".into(), "Davi".into()))
+                .unwrap();
+        assert_eq!(open.pass, None);
+        assert_eq!(open.join.still.unwrap().secret, "chave");
 
         let (base, _) = serve(
             "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string(),
         );
-        let revoked = futures::executor::block_on(invite(base, "x".into(), "D".into()));
+        let revoked =
+            futures::executor::block_on(invite(base, "chave".into(), "x".into(), "D".into()));
         assert!(matches!(revoked, Err(Error::Missing)));
     }
 
