@@ -344,6 +344,5 @@ func (s *Server) rotateLink(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("rotate link: livekit send data", "code", code, "err", err)
 	}
 	slog.Info("link rotated", "code", code)
-	s.events.signal()
 	writeJSON(w, http.StatusOK, map[string]string{"link": link, "pass": s.passBearer(code, rm.CreationTime, meta.Gen, time.Now().Add(PassTTL))})
 }

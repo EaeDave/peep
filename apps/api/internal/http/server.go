@@ -180,7 +180,6 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "no free room code")
 		return
 	}
-	s.events.signal()
 	res := map[string]any{"code": code, "expiresAt": exp.UTC().Format(time.RFC3339)}
 	if b.Private {
 		// Never announced: the code would let any key holder in.
@@ -191,6 +190,7 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 		slog.Info("private room created", "code", code)
 	} else {
 		slog.Info("room created", "code", code)
+		s.events.signal()
 		if err := s.notifyDiscord(r.Context(), "🟢 "+b.Name+" criou a sala "+code+"."); err != nil {
 			slog.Warn("room created: discord", "err", err)
 		}

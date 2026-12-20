@@ -259,14 +259,13 @@ pub fn room_events(base: String, secret: String) -> tokio::sync::mpsc::Receiver<
         };
         let mut wait = Duration::from_secs(1);
         loop {
-            let response = client
+            let request = client
                 .get(format!("{base}/rooms/events"))
                 .bearer_auth(&secret)
-                .send()
-                .await
-                .and_then(|response| response.error_for_status());
-            if let Ok(response) = response {
-                wait = Duration::from_secs(1);
+                .send();
+            // Servidor que aceita e não responde cai na espera crescente, como os outros erros.
+            let response = tokio::time::timeout(Duration::from_secs(15), request).await;
+            if let Ok(Ok(response)) = response.map(|sent| sent.and_then(|r| r.error_for_status())) {
                 // Um aviso perdido enquanto desconectado: a lista confere na volta.
                 let _ = changed.try_send(());
                 let mut body = response.bytes_stream();
@@ -274,6 +273,8 @@ pub fn room_events(base: String, secret: String) -> tokio::sync::mpsc::Receiver<
                 while let Ok(Some(Ok(chunk))) =
                     tokio::time::timeout(Duration::from_secs(60), body.next()).await
                 {
+                    // Só um stream que já mandou algo (até o ping) volta a esperar 1 s.
+                    wait = Duration::from_secs(1);
                     if lines.changed(&chunk) {
                         let _ = changed.try_send(()); // cheio: um aviso já espera
                     }

@@ -65,6 +65,7 @@ func TestRoomEventsChanged(t *testing.T) {
 	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("open: %d %s", res.StatusCode, res.Header.Get("Content-Type"))
 	}
+	_, other := openEvents(t, ts.URL)
 
 	body, _ := json.Marshal(map[string]any{"id": "e1", "event": "participant_joined", "room": map[string]string{"name": "GDN-K22"}, "participant": map[string]string{"name": "Rafa", "identity": "rafa-1"}})
 	hash := sha256.Sum256(body)
@@ -79,8 +80,10 @@ func TestRoomEventsChanged(t *testing.T) {
 		t.Fatalf("webhook: %v %v", err, wh)
 	}
 	wh.Body.Close()
-	if b := nextBlock(t, r); b != "event: changed\ndata:\n" {
-		t.Fatalf("after webhook: %q", b)
+	for _, r := range []*bufio.Reader{r, other} {
+		if b := nextBlock(t, r); b != "event: changed\ndata:\n" {
+			t.Fatalf("after webhook: %q", b)
+		}
 	}
 
 	if w := request(srv.Handler(), "POST", "/rooms", "inv", `{"name":"Rafa"}`); w.Code != http.StatusCreated {
