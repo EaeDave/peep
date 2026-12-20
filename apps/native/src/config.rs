@@ -203,8 +203,9 @@ impl Config {
     fn migrate(&mut self) {
         if self.version < 1 {
             // Antes do equilíbrio do Peep Music, a música só ficava suportável quase no zero; com
-            // ele, esse volume quase não se ouve.
+            // ele, esse volume quase não se ouve. Zero é mudo de propósito e fica.
             if let Some(volume) = self.volumes.get_mut(crate::music::MUSIC_NAME)
+                && *volume > 0.
                 && *volume < 0.1
             {
                 *volume = 1.;
@@ -446,6 +447,9 @@ mod tests {
         let mut config: Config = serde_json::from_str(r#"{"volumes":{"Peep Music":0.3}}"#).unwrap();
         config.migrate();
         assert_eq!(config.volumes[crate::music::MUSIC_NAME], 0.3);
+        let mut config: Config = serde_json::from_str(r#"{"volumes":{"Peep Music":0}}"#).unwrap();
+        config.migrate();
+        assert_eq!(config.volumes[crate::music::MUSIC_NAME], 0.);
     }
 
     #[test]

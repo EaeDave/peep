@@ -136,6 +136,9 @@ struct Leveler {
     gain: f32,
     /// Há quanto tempo só vem silêncio.
     quiet: f32,
+    /// Quanto falta do primeiro segundo depois de medir do zero: nele a média segue a música
+    /// rápido para os dois lados, e um primeiro bloco fora do normal não fica pesando.
+    settle: f32,
 }
 
 impl Leveler {
@@ -144,6 +147,7 @@ impl Leveler {
             power: 0.0,
             gain: 1.0,
             quiet: 0.0,
+            settle: 0.0,
         }
     }
 
@@ -163,13 +167,15 @@ impl Leveler {
         }
         self.quiet = 0.0;
         self.power = if self.power == 0.0 {
+            self.settle = LEVEL_RESET;
             power
         } else {
-            let tau = if power > self.power {
+            let tau = if power > self.power || self.settle > 0.0 {
                 LEVEL_ATTACK
             } else {
                 LEVEL_WINDOW
             };
+            self.settle -= seconds;
             power + (self.power - power) * (-seconds / tau).exp()
         };
         self.gain = (LEVEL_TARGET / self.power.sqrt()).min(LEVEL_MAX_GAIN);
@@ -593,6 +599,20 @@ mod tests {
                 "baixa saiu em {quiet:.1} dB (fila vazia: {drained})"
             );
         }
+    }
+
+    #[test]
+    fn a_louder_first_block_after_a_pause_does_not_hold_the_gain_down() {
+        let quiet = 0.02f32.powi(2);
+        let mut level = Leveler::new();
+        // Recomeço com um primeiro bloco 6 dB acima do resto da música.
+        level.update(quiet * 4.0, 0.01);
+        for _ in 0..100 {
+            level.update(quiet, 0.01);
+        }
+        let steady = LEVEL_TARGET / quiet.sqrt();
+        let off = 20.0 * (steady / level.gain).log10();
+        assert!(off < 1.0, "{off:.1} dB abaixo depois de 1 s");
     }
 
     #[test]
