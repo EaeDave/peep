@@ -11,7 +11,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _,
-    StyledExt as _, WindowExt as _, h_flex, v_flex,
+    StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, ObjectFit,
@@ -24,6 +24,7 @@ use super::video::Frames;
 use super::{CloseSettings, Peep, SETTINGS_CONTEXT};
 use crate::api;
 use crate::config::{Noise, normalize_url, sends_key_in_clear};
+use crate::notice;
 use crate::platform::{self, autostart};
 use crate::room::{self, CameraPreview, Feed, MicTest};
 use crate::theme;
@@ -125,8 +126,9 @@ struct Preview {
 }
 
 /// Os atalhos que o app tem de verdade (`main.rs` e o campo do chat).
-const SHORTCUTS: [(&str, &str); 9] = [
+const SHORTCUTS: [(&str, &str); 10] = [
     ("Ctrl B", "Recolher ou abrir a lateral"),
+    ("Ctrl M", "Silenciar ou abrir o microfone"),
     ("Ctrl Q", "Fechar o Peep"),
     ("F", "Tela cheia na sala"),
     ("C", "Câmeras na tela cheia"),
@@ -481,6 +483,7 @@ impl Peep {
         let (muted, line, sidebar) = (theme.muted_foreground, theme.sidebar_border, theme.sidebar);
         let nav = Section::ALL.map(|section| {
             Button::new(SharedString::from(format!("secao-{section:?}")))
+                .active(theme::sink)
                 .ghost()
                 .selected(section == settings.section)
                 .w_full()
@@ -561,6 +564,7 @@ impl Peep {
                                             .gap_1()
                                             .child(
                                                 Button::new("fechar-configuracoes")
+                                                    .active(theme::sink)
                                                     .ghost()
                                                     .icon(Icon::new(IconName::X))
                                                     .tooltip("Fechar")
@@ -603,6 +607,7 @@ impl Peep {
         let noise = |id: &'static str, label: &'static str, value: Noise| {
             let active = self.config.noise == value;
             Button::new(id)
+                .active(theme::sink)
                 .outline()
                 .w(px(164.))
                 .h(theme::HEIGHT_LG)
@@ -802,15 +807,16 @@ impl Peep {
         .map(|label| {
             let busy = matches!(state, UpdateState::Downloading | UpdateState::Ready);
             Button::new("instalar")
+                .active(theme::sink)
                 .primary()
                 .small()
                 .label(label)
                 .loading(busy)
                 .disabled(busy)
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_click(cx.listener(|this, _, _, cx| {
                     // O app reabre ao atualizar, e isso derrubaria a sala.
                     if this.room.is_some() {
-                        window.push_notification("Saia da sala para atualizar", cx);
+                        notice::warning("Saia da sala para atualizar", cx);
                     } else {
                         update::install();
                     }
@@ -889,11 +895,18 @@ impl Peep {
                             );
                         }
                         let remove = url.clone();
-                        row.child(Button::new(id("usar")).outline().label("Trocar").on_click(
-                            cx.listener(move |this, _, _, cx| this.switch_server(&url, cx)),
-                        ))
+                        row.child(
+                            Button::new(id("usar"))
+                                .active(theme::sink)
+                                .outline()
+                                .label("Trocar")
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.switch_server(&url, cx)),
+                                ),
+                        )
                         .child(
                             Button::new(id("remover"))
+                                .active(theme::sink)
                                 .ghost()
                                 .icon(Icon::new(IconName::Trash))
                                 .tooltip("Remover")
@@ -924,6 +937,7 @@ impl Peep {
                             )
                             .child(
                                 Button::new("adicionar-servidor")
+                                    .active(theme::sink)
                                     .primary()
                                     .h(theme::HEIGHT_LG)
                                     .label("Adicionar")

@@ -31,6 +31,7 @@ pub(super) fn choice(
 ) -> Button {
     let primary = cx.theme().primary;
     Button::new(id)
+        .active(theme::sink)
         .outline()
         .label(label)
         .min_w(px(110.))
@@ -316,6 +317,7 @@ impl Render for SharePanel {
                             .gap_2()
                             .child(
                                 Button::new("cancelar-tela")
+                                    .active(theme::sink)
                                     .outline()
                                     .label("Cancelar")
                                     .on_click(
@@ -324,6 +326,7 @@ impl Render for SharePanel {
                             )
                             .child(
                                 Button::new("compartilhar")
+                                    .active(theme::sink)
                                     .primary()
                                     .label("Compartilhar")
                                     .disabled(!ready)

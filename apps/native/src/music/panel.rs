@@ -29,6 +29,7 @@ use super::{
 };
 use crate::api::HTTP;
 use crate::music::MUSIC_NAME;
+use crate::notice;
 use crate::theme;
 
 enum Thumb {
@@ -72,8 +73,6 @@ pub struct Music {
     /// Os downloads em curso, pela música. Soltar cancela e mata o yt-dlp.
     jobs: HashMap<String, Task<()>>,
     missed: Vec<Missed>,
-    /// Um pedido recusado; some no próximo comando ou na próxima tecla.
-    notice: Option<SharedString>,
     /// As capas, pelo vídeo. shortcut: ficam até a sala fechar; limitar se uma sala longa com
     /// muitas buscas pesar na memória.
     thumbs: HashMap<String, Thumb>,
@@ -151,7 +150,6 @@ impl Music {
             search: None,
             jobs: HashMap::new(),
             missed: Vec::new(),
-            notice: None,
             thumbs: HashMap::new(),
             timeline,
             seeking: false,
@@ -255,24 +253,12 @@ impl Music {
             .is_some_and(|search| matches!(search.results, Results::Failed(_)))
     }
 
-    pub fn has_notice(&self) -> bool {
-        self.notice.is_some()
-    }
-
-    pub fn clear_notice(&mut self, cx: &mut Context<Self>) {
-        if self.notice.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn tell(&mut self, notice: &'static str, cx: &mut Context<Self>) {
-        self.notice = Some(notice.into());
-        cx.notify();
+    fn tell(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        notice::failed(why, cx);
     }
 
     /// Um comando do campo do chat.
     pub fn command(&mut self, command: Command, cx: &mut Context<Self>) {
-        self.notice = None;
         match command {
             Command::Play(None) => self.request(None, None, cx),
             Command::Play(Some(text)) => match video_id(&text) {
@@ -400,10 +386,7 @@ impl Music {
         let found = tools::ready();
         if found.is_none() {
             tools::prepare();
-            self.tell(
-                "O Peep Music está se preparando neste PC. Tente de novo em instantes",
-                cx,
-            );
+            self.tell("Peep Music preparando", cx);
         }
         found
     }
@@ -523,13 +506,11 @@ impl Music {
         cx.spawn(async move |this, cx| {
             let found = on_runtime(search::info(tools, id)).await;
             this.update(cx, |this, cx| match found {
-                Some(Ok(track)) if track.too_long() => {
-                    this.tell("Música com mais de 15 minutos não entra", cx)
-                }
+                Some(Ok(track)) if track.too_long() => this.tell("Música passa de 15 minutos", cx),
                 Some(Ok(track)) => this.request(Some(track), None, cx),
                 Some(Err(Failure::Restricted(why))) => this.tell(why, cx),
                 Some(Err(Failure::Offline)) => this.tell("Sem conexão com o YouTube", cx),
-                _ => this.tell("Não deu para ler esse link", cx),
+                _ => this.tell("Link não lido", cx),
             })
             .ok();
         })
@@ -770,6 +751,7 @@ fn on(
 
 fn play_button(id: &'static str, paused: bool, music: &WeakEntity<Music>) -> Button {
     Button::new(id)
+        .active(theme::sink)
         .ghost()
         .icon(Icon::new(if paused {
             IconName::Play
@@ -788,6 +770,7 @@ fn play_button(id: &'static str, paused: bool, music: &WeakEntity<Music>) -> But
 
 fn skip_button(id: &'static str, music: &WeakEntity<Music>) -> Button {
     Button::new(id)
+        .active(theme::sink)
         .ghost()
         .icon(Icon::new(IconName::SkipForward))
         .tooltip("Pular")
@@ -829,6 +812,7 @@ pub fn card(
     let skip = skip_button("musica-pular", &weak).small();
     let fold = |collapsed: bool| {
         Button::new("musica-recolher")
+            .active(theme::sink)
             .ghost()
             .small()
             .icon(Icon::new(if collapsed {
@@ -884,6 +868,7 @@ pub fn card(
     }
     let waiting = music.state.queue.len();
     let fila = Button::new("musica-fila")
+        .active(theme::sink)
         .ghost()
         .small()
         .label(if waiting == 0 {
@@ -955,6 +940,7 @@ pub fn card(
                     .child(skip)
                     .child(
                         Button::new("musica-parar")
+                            .active(theme::sink)
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Square))
@@ -1005,6 +991,7 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
     let redownload = |key: usize, id: &str| {
         let id = id.to_owned();
         Button::new(("baixar-de-novo", key))
+            .active(theme::sink)
             .ghost()
             .small()
             .icon(Icon::new(IconName::RotateCw))
@@ -1027,6 +1014,7 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
             .child(redownload(index + 1, &item.video_id))
             .child(
                 Button::new(("tirar-da-fila", index))
+                    .active(theme::sink)
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Trash))
@@ -1147,7 +1135,7 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
         };
         return Some(frame.children(rows).into_any_element());
     }
-    if music.missed.is_empty() && music.notice.is_none() {
+    if music.missed.is_empty() {
         return None;
     }
     let missed = music.missed.iter().enumerate().map(|(index, missed)| {
@@ -1165,6 +1153,7 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
             )
             .child(
                 Button::new(("tentar-musica", index))
+                    .active(theme::sink)
                     .ghost()
                     .small()
                     .label("Tentar de novo")
@@ -1172,6 +1161,7 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
             )
             .child(
                 Button::new(("esquecer-musica", index))
+                    .active(theme::sink)
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::X))
@@ -1179,20 +1169,7 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
                     .on_click(on(&weak, move |music, cx| music.dismiss(index, cx))),
             )
     });
-    Some(
-        frame
-            .when_some(music.notice.clone(), |frame, notice| {
-                frame.child(
-                    div()
-                        .px_1()
-                        .text_size(theme::TEXT_SMALL)
-                        .text_color(rgb(theme::LIVE))
-                        .child(notice),
-                )
-            })
-            .children(missed)
-            .into_any_element(),
-    )
+    Some(frame.children(missed).into_any_element())
 }
 
 /// A pílula da barra do topo com o chat fechado: a música, o progresso, pausar e pular.

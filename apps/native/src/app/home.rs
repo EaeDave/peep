@@ -10,7 +10,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{Peep, avatar};
+use super::{Peep, ToggleSidebar, avatar};
 use crate::api::{Person, Room, Server};
 use crate::room::Feed;
 use crate::theme;
@@ -74,6 +74,7 @@ impl Peep {
                                 "assistir-{}",
                                 person.identity
                             )))
+                            .active(theme::sink)
                             .primary()
                             .outline()
                             .label("Assistir")
@@ -112,6 +113,7 @@ impl Peep {
                     )
                     .child(
                         Button::new("entrar-link")
+                            .active(theme::sink)
                             .outline()
                             .h(theme::HEIGHT_LG) // a altura do campo ao lado
                             .px_4()
@@ -140,9 +142,10 @@ impl Peep {
                     .border_color(border)
                     .child(
                         Button::new("lateral")
+                            .active(theme::sink)
                             .ghost()
                             .icon(Icon::new(IconName::PanelLeft))
-                            .tooltip("Lateral")
+                            .tooltip_with_action("Lateral", &ToggleSidebar, None)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     )
                     .child(
@@ -154,6 +157,7 @@ impl Peep {
                     )
                     .child(
                         Button::new("criar")
+                            .active(theme::sink)
                             .primary()
                             .label("Criar sala")
                             .dropdown_caret(true)

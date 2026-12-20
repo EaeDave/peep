@@ -302,14 +302,12 @@ impl Refusal {
     pub fn notice(self) -> &'static str {
         match self {
             Refusal::Offline => "O Peep Music não respondeu",
-            Refusal::Status(StatusCode::UNPROCESSABLE_ENTITY) => {
-                "Transmissão ao vivo ou música com mais de 15 minutos não entra"
-            }
+            Refusal::Status(StatusCode::UNPROCESSABLE_ENTITY) => "Música longa ou ao vivo",
             Refusal::Status(StatusCode::FORBIDDEN) => "Só quem está na sala pede música",
             Refusal::Status(StatusCode::UNAUTHORIZED) => "Chave recusada pelo Peep Music",
-            Refusal::Status(StatusCode::TOO_MANY_REQUESTS) => "Muitos pedidos, espere um pouco",
+            Refusal::Status(StatusCode::TOO_MANY_REQUESTS) => "Muitos pedidos",
             // O upload trata o 409 como sucesso; nas outras rotas é a fila cheia.
-            Refusal::Status(StatusCode::CONFLICT) => "A fila está cheia (50 músicas)",
+            Refusal::Status(StatusCode::CONFLICT) => "Fila cheia",
             Refusal::Status(_) => "O Peep Music recusou",
         }
     }

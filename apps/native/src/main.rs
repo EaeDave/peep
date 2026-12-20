@@ -9,6 +9,7 @@ mod config;
 mod connect;
 mod link;
 mod music;
+mod notice;
 mod platform;
 mod room;
 mod theme;
@@ -156,6 +157,7 @@ fn main() {
             theme::init(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-b", app::ToggleSidebar, None),
+                KeyBinding::new("ctrl-m", app::ToggleMuted, None),
                 KeyBinding::new("f", app::ToggleFullscreen, Some("Sala && !Input")),
                 KeyBinding::new("escape", app::Back, Some("Sala && !Input")),
                 KeyBinding::new("ctrl-q", Quit, None),

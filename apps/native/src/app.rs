@@ -34,6 +34,7 @@ use crate::config::{self, Config, sends_key_in_clear};
 use crate::connect::{Connect, ConnectEvent};
 use crate::link::{self, RoomLink};
 use crate::music::{self, Music, MusicEvent};
+use crate::notice;
 use crate::platform::{self, sounds::Sound};
 use crate::room::{Feed, Link, Member, MicSource, Options, Session, Snapshot};
 use crate::theme;
@@ -104,6 +105,7 @@ actions!(
         ToggleScreen,
         ToggleCamera,
         ToggleCameras,
+        ToggleMuted,
         CloseSettings
     ]
 );
@@ -328,6 +330,8 @@ struct Active {
     _data: Option<Task<()>>,
     /// O nome da janela ou tela que estou transmitindo; o seletor do Wayland não diz.
     share_title: Option<SharedString>,
+    /// Quando entrei: a linha da sala na lateral acende e apaga.
+    entered: Instant,
     _run: Task<()>,
 }
 
@@ -434,6 +438,8 @@ pub struct Peep {
     /// O campo de Entrar com link.
     code: Entity<InputState>,
     code_error: Option<&'static str>,
+    /// O botão de copiar link mostra o ✓ enquanto isto vive.
+    copied: Option<Task<()>>,
     focus: FocusHandle,
     /// O último movimento do mouse em tela cheia.
     moved: Instant,
@@ -487,6 +493,7 @@ impl Peep {
             pending: None,
             code,
             code_error: None,
+            copied: None,
             focus: cx.focus_handle(),
             moved: Instant::now(),
             column_drag: None,
@@ -734,7 +741,7 @@ impl Peep {
     pub fn follow_link(&mut self, link: RoomLink, window: &mut Window, cx: &mut Context<Self>) {
         let (api, saved) = match self.resolve(&link) {
             Ok(found) => found,
-            Err(why) => return window.push_notification(why, cx),
+            Err(why) => return notice::failed(why, cx),
         };
         if !saved {
             // O endereço vem do link: o aviso diz qual é, para ninguém dar a chave a outro.
@@ -802,7 +809,7 @@ impl Peep {
         );
         self._creating = Some(cx.spawn_in(window, async move |this, cx| {
             let invited = asked.await;
-            this.update_in(cx, |this, window, cx| match invited {
+            this.update_in(cx, |this, _, cx| match invited {
                 Ok(invited) => match invited.pass.clone() {
                     Some(pass) => {
                         let private = Private {
@@ -821,7 +828,7 @@ impl Peep {
                         this.start(code, false, async move { Ok((join, None)) }, cx);
                     }
                 },
-                Err(error) => window.push_notification(
+                Err(error) => notice::failed(
                     match error {
                         api::Error::Missing => "Link inválido",
                         api::Error::Key => "Chave recusada",
@@ -976,7 +983,7 @@ impl Peep {
                 Err(error) => {
                     let reason = match error {
                         api::Error::Missing if by_link => "Link inválido",
-                        api::Error::Missing => "Essa sala não existe mais",
+                        api::Error::Missing => "Sala não existe mais",
                         api::Error::Key => "Chave recusada",
                         api::Error::Offline => "Servidor não respondeu",
                     };
@@ -1025,6 +1032,7 @@ impl Peep {
             column: Vec::new(),
             spoke: HashMap::new(),
             share_title: None,
+            entered: Instant::now(),
             _run: run,
         });
         cx.notify();
@@ -1245,8 +1253,7 @@ impl Peep {
         self.former.push(me);
     }
 
-    /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso na janela, se
-    /// ela estiver aberta.
+    /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso.
     fn leave(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
         self.forget_me();
         let was_in = self
@@ -1269,9 +1276,7 @@ impl Peep {
             platform::sounds::play(Sound::SelfLeave);
         }
         if let Some(reason) = reason {
-            cx.with_window(cx.entity_id(), |window, cx| {
-                window.push_notification(reason, cx)
-            });
+            notice::failed(reason, cx);
         }
         cx.notify();
     }
@@ -1382,9 +1387,7 @@ impl Peep {
             .clone()
             .filter(|now| Some(now) != before.as_ref())
         {
-            cx.with_window(cx.entity_id(), |window, cx| {
-                window.push_notification(SharedString::from(why), cx)
-            });
+            notice::failed(why, cx);
         }
         room.sliders
             .retain(|(identity, _), _| snapshot.members.iter().any(|m| &m.identity == identity));
@@ -1634,7 +1637,7 @@ impl Peep {
         let asked = api::create(api_url.clone(), secret, self.config.name.clone(), private);
         self._creating = Some(cx.spawn_in(window, async move |this, cx| {
             let created = asked.await;
-            this.update_in(cx, |this, window, cx| match created {
+            this.update_in(cx, |this, _, cx| match created {
                 // Um servidor antigo ignora o `private` e devolve sala aberta, sem link.
                 Ok(api::Created {
                     code,
@@ -1647,11 +1650,11 @@ impl Peep {
                         api_url,
                         bearer: String::new(),
                     });
-                    this.copy_link(window, cx);
+                    this.copy_link(cx);
                     this.enter(code, cx);
                 }
                 Ok(created) => this.enter(created.code, cx),
-                Err(_) => window.push_notification("A sala não foi criada", cx),
+                Err(_) => notice::failed("Sala não criada", cx),
             })
             .ok();
         }));
@@ -1693,34 +1696,48 @@ impl Peep {
             return;
         };
         if self.private_of(&room.code).is_some() {
-            return self.copy_link(window, cx);
+            return self.copy_link(cx);
         }
         let (base, secret) = self.access(&room.code);
         let site = self.config.site_of(&base);
         let asked = api::room_link(base, secret, room.code.clone());
         self._linking = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = asked.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update_in(cx, |this, _, cx| {
                 this._linking = None;
                 match answer {
                     Ok(link) => {
                         let shared = link::web(&site, &link);
                         cx.write_to_clipboard(ClipboardItem::new_string(shared));
-                        window.push_notification("Link copiado", cx);
+                        this.link_copied(cx);
                     }
-                    Err(_) => window.push_notification("O link não foi copiado", cx),
+                    Err(_) => notice::failed("Link não copiado", cx),
                 }
             })
             .ok();
         }));
     }
 
-    fn copy_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy_link(&mut self, cx: &mut Context<Self>) {
         if let Some(private) = &self.private {
             let shared = link::web(&private.site, &private.link);
             cx.write_to_clipboard(ClipboardItem::new_string(shared));
-            window.push_notification("Link copiado", cx);
+            self.link_copied(cx);
         }
+    }
+
+    /// O link foi para a área de transferência: aviso e ✓ no botão de copiar.
+    fn link_copied(&mut self, cx: &mut Context<Self>) {
+        notice::done("Link copiado", cx);
+        self.copied = Some(cx.spawn(async |this, cx| {
+            cx.background_executor().timer(theme::COPIED_TIME).await;
+            this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// Alguém trocou o link da sala privada: o passe do link antigo parou de valer. Entrar pelo
@@ -1797,10 +1814,10 @@ impl Peep {
         );
         self._linking = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = asked.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update_in(cx, |this, _, cx| {
                 this._linking = None;
                 let Ok(answer) = answer else {
-                    return window.push_notification("O link não foi trocado", cx);
+                    return notice::failed("Link não trocado", cx);
                 };
                 if let Some(private) = this.private.as_mut().filter(|p| p.code == code) {
                     private.link = answer.link.clone();
@@ -1810,7 +1827,7 @@ impl Peep {
                 // só existe aqui.
                 let shared = link::web(&site, &answer.link);
                 cx.write_to_clipboard(ClipboardItem::new_string(shared));
-                window.push_notification("Link copiado", cx);
+                this.link_copied(cx);
             })
             .ok();
         }));
@@ -1931,6 +1948,7 @@ impl Render for Peep {
                 cx.listener(|this, _: &ToggleScreen, window, cx| this.toggle_screen(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleCamera, window, _| this.toggle_camera(window)))
+            .on_action(cx.listener(|this, _: &ToggleMuted, _, cx| this.toggle_muted(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleCameras, window, cx| this.toggle_cameras(window, cx)),
             )
@@ -1940,13 +1958,17 @@ impl Render for Peep {
             .text_color(theme.foreground)
             .text_size(theme::TEXT);
         if let Some(connect) = &self.connect {
-            return root.items_center().justify_center().child(
-                div()
-                    .relative()
-                    .top(theme::SPACE_MD * (1. - connecting.progress))
-                    .opacity(connecting.progress)
-                    .child(connect.clone()),
-            );
+            return root
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .relative()
+                        .top(theme::SPACE_MD * (1. - connecting.progress))
+                        .opacity(connecting.progress)
+                        .child(connect.clone()),
+                )
+                .children(notice::layer(px(0.), px(0.), window, cx));
         }
         if self.settings.is_some() {
             self.present_preview(window);
@@ -1956,23 +1978,28 @@ impl Render for Peep {
                 .transition(motion())
                 .sample(window, cx)
                 .progress;
-            return root.child(
-                div()
-                    .relative()
-                    .size_full()
-                    .top(theme::SPACE_MD * (1. - open))
-                    .opacity(open)
-                    .child(self.settings_page(settings, cx)),
-            );
+            return root
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .top(theme::SPACE_MD * (1. - open))
+                        .opacity(open)
+                        .child(self.settings_page(settings, cx)),
+                )
+                .children(notice::layer(px(0.), px(0.), window, cx));
         }
         if full {
-            return root.child(self.stage(viewport, true, window, cx).size_full());
+            return root
+                .child(self.stage(viewport, true, window, cx).size_full())
+                .children(notice::layer(px(0.), px(0.), window, cx));
         }
         let beside = if overlay { px(0.) } else { chat_width };
         let center = gpui_kit::size(
             viewport.width - width - beside,
             viewport.height - theme::BAR,
         );
+        let notice_layer = notice::layer(width, beside, window, cx);
         let main = if self.room.is_some() {
             self.stage(center, false, window, cx)
                 .opacity(staged.progress)
@@ -2014,6 +2041,7 @@ impl Render for Peep {
                 root.child(panel)
             }
         })
+        .children(notice_layer)
     }
 }
 

@@ -38,6 +38,7 @@ use gpui_kit::{
 use self::model::{File, Log, Message, Packet};
 use self::net::Source;
 use crate::music::{self, Music};
+use crate::notice;
 use crate::theme;
 
 pub const WIDTH: Pixels = px(320.);
@@ -149,8 +150,6 @@ pub struct Chat {
     /// Por id de arquivo. shortcut: toda imagem vista fica decodificada até a sala fechar;
     /// limitar se uma sala cheia de fotos pesar na memória.
     images: HashMap<String, Thumb>,
-    /// Um envio recusado antes de sair (tipo, tamanho); some na próxima tecla.
-    notice: Option<SharedString>,
     has_text: bool,
     /// O comando sendo digitado (`/pa`), para as dicas; `None` fora de um comando.
     slash: Option<String>,
@@ -311,7 +310,6 @@ impl Chat {
             typing: Vec::new(),
             typing_sent: None,
             images: HashMap::new(),
-            notice: None,
             has_text: false,
             slash: None,
             music: None,
@@ -569,9 +567,8 @@ impl Chat {
         }
     }
 
-    fn refuse(&mut self, notice: String, cx: &mut Context<Self>) {
-        self.notice = Some(notice.into());
-        cx.notify();
+    fn refuse(&mut self, why: String, cx: &mut Context<Self>) {
+        notice::failed(why, cx);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -789,9 +786,6 @@ impl Chat {
                     if !music.read(cx).searching_for(&typed) {
                         music.update(cx, |music, cx| music.close_search(cx));
                     }
-                    if music.read(cx).has_notice() {
-                        music.update(cx, |music, cx| music.clear_notice(cx));
-                    }
                 }
                 let has_text = !typed.trim().is_empty();
                 if has_text {
@@ -805,9 +799,8 @@ impl Chat {
                     self.stopped_typing(cx);
                 }
                 // Só redesenha quando o botão de enviar muda: digitar não refaz a lista.
-                if has_text != self.has_text || self.notice.is_some() {
+                if has_text != self.has_text {
                     self.has_text = has_text;
-                    self.notice = None;
                     cx.notify();
                 }
             }
@@ -1027,6 +1020,7 @@ impl Chat {
                     attachment.actions(
                         AttachmentActions::new().child(
                             Button::new(("cancelar", key))
+                                .active(theme::sink)
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::X))
@@ -1056,6 +1050,7 @@ impl Chat {
                             .gap_1()
                             .child(
                                 Button::new(("tentar", key))
+                                    .active(theme::sink)
                                     .ghost()
                                     .small()
                                     .label("Tentar de novo")
@@ -1065,6 +1060,7 @@ impl Chat {
                             )
                             .child(
                                 Button::new(("descartar", key))
+                                    .active(theme::sink)
                                     .ghost()
                                     .small()
                                     .label("Descartar")
@@ -1167,6 +1163,7 @@ impl Chat {
                 )
                 .child(
                     Button::new("recarregar")
+                        .active(theme::sink)
                         .outline()
                         .small()
                         .label("Tentar de novo")
@@ -1205,15 +1202,10 @@ impl Render for Chat {
         });
         let hints = self.hints(cx);
         let theme = cx.theme();
-        let status = match &self.notice {
-            Some(notice) => div().text_color(rgb(theme::LIVE)).child(notice.clone()),
-            None => {
-                let names: Vec<_> = self.typing.iter().map(|t| t.name.as_ref()).collect();
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(model::typing_label(&names))
-            }
-        };
+        let names: Vec<_> = self.typing.iter().map(|t| t.name.as_ref()).collect();
+        let status = div()
+            .text_color(theme.muted_foreground)
+            .child(model::typing_label(&names));
         let chat = cx.weak_entity();
         v_flex()
             .w(WIDTH)
@@ -1247,6 +1239,7 @@ impl Render for Chat {
                     .border_color(theme.sidebar_border)
                     .child(
                         Button::new("anexar")
+                            .active(theme::sink)
                             .ghost()
                             .size(COMPOSER)
                             .icon(Icon::new(IconName::Paperclip))
@@ -1265,6 +1258,7 @@ impl Render for Chat {
                     )
                     .child(
                         Button::new("enviar")
+                            .active(theme::sink)
                             .primary()
                             .size(COMPOSER)
                             .icon(Icon::new(IconName::SendHorizontal))

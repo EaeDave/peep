@@ -141,7 +141,7 @@ impl Engine {
             if let Err(error) = published {
                 log::warn!("publicação da tela: {error}");
                 self.state.send_modify(|snapshot| snapshot.sharing = None);
-                self.media_error("Não deu para transmitir a tela nesta sala.");
+                self.media_error("Tela não transmitida");
                 return;
             }
             if let Some(still) = self.still.clone() {
@@ -217,7 +217,7 @@ impl Engine {
                         pending.set_quality(old);
                     }
                     share.quality = old;
-                    self.media_error("Não deu para trocar a qualidade agora.");
+                    self.media_error("Qualidade não trocada");
                 }
             }
         }
@@ -295,7 +295,7 @@ impl Engine {
             }),
             Err(error) => {
                 log::warn!("publicação do som da tela: {error}");
-                self.media_error("Não deu para transmitir o som da tela.");
+                self.media_error("Som da tela não transmitido");
                 None
             }
         }
@@ -375,7 +375,7 @@ impl Engine {
             Err(error) => {
                 log::warn!("publicação da câmera: {error}");
                 self.state.send_modify(|snapshot| snapshot.camera = false);
-                self.media_error("Não deu para ligar a câmera nesta sala.");
+                self.media_error("Câmera não ligou");
             }
         }
     }
@@ -440,7 +440,8 @@ impl Engine {
                 if let Some(sound) = sound {
                     unpublish(&room.local_participant(), sound.track.sid()).await;
                 }
-                self.media_error(format!("A tela segue sem som: {why}."));
+                log::warn!("som da tela parou: {why}");
+                self.media_error("Tela sem som");
             }
             Media::Camera(id) if self.published.camera.as_ref().is_some_and(|c| c.id == id) => {
                 self.stop_camera(room).await;
