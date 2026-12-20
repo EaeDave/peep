@@ -116,10 +116,12 @@ fn main() {
     }
 
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
-    // O sistema entrega o link `peep://` como argumento.
+    // O sistema entrega o link `peep://` como argumento. Num reinício para atualizar, a sala
+    // aberta vale mais que o link que abriu o processo velho.
     let link = std::env::args()
         .skip(1)
-        .find(|arg| arg.starts_with("peep://"));
+        .find(|arg| arg.starts_with("peep://"))
+        .filter(|_| update::rejoin().is_none());
     // A versão nova (depois de atualizar) pode subir antes de a velha terminar de sair.
     let mut waits = if std::env::var_os(update::RELAUNCHED).is_some() {
         30

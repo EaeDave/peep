@@ -103,6 +103,8 @@ pub fn start() {
         STATE.send_replace(UpdateState::Disabled);
         return;
     };
+    // Antes do spawn: a janela aberta pela bandeja logo em seguida não procura de novo.
+    *LAST.lock().unwrap() = Some(Instant::now());
     RUNTIME.spawn(async move {
         loop {
             check(&source).await;
@@ -411,9 +413,9 @@ fn swap_staged(
     let Some((version, path)) = staged(dir, current) else {
         return Ok(None);
     };
-    let replaced = replace(&path);
+    // Se a troca falhar, a versão pronta fica para a próxima tentativa.
+    replace(&path).context("o executável não foi trocado")?;
     std::fs::remove_file(&path).ok();
-    replaced.context("o executável não foi trocado")?;
     Ok(Some(version))
 }
 
@@ -548,6 +550,15 @@ XbfmccZxQ34XTdXiP3dg2jbWz1omHEdhUxSalZOFS4/BBcQ4vBkF5E0Jm+20DO2YfWMmPvHwaNeIg5zF
         assert_eq!(swap().unwrap(), Some("0.2.1".into()));
         assert_eq!(std::fs::read(&exe).unwrap(), SIGNED);
         assert_eq!(swap().unwrap(), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_swap_keeps_the_ready_version() {
+        let dir = folder("falha");
+        stage(&dir, "0.2.1", SIGNED, SIGNATURE, TEST_KEY).unwrap();
+        assert!(swap_staged(&dir, "0.2.0", |_| Err(std::io::Error::other("ocupado"))).is_err());
+        assert!(staged(&dir, "0.2.0").is_some());
         std::fs::remove_dir_all(&dir).ok();
     }
 
