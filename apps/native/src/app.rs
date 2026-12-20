@@ -897,8 +897,7 @@ impl Peep {
         self.label_with(code, live)
     }
 
-    /// [`Self::label_of`] com `live` no lugar do que o motor mostrava da sala aberta. Conectando
-    /// ou reconectando a lista do motor pode estar vazia: aí fica o código, sem `Sala vazia`.
+    /// [`Self::label_of`] com `live` no lugar do que o motor mostrava da sala aberta.
     fn label_with(&self, code: &str, live: Option<&Snapshot>) -> SharedString {
         if self.private_of(code).is_some() {
             return code.to_owned().into();
@@ -908,11 +907,17 @@ impl Peep {
         {
             return room.label().into();
         }
-        match live.filter(|snapshot| snapshot.link == Link::Connected) {
-            Some(snapshot) => {
+        match live {
+            Some(snapshot) if snapshot.link == Link::Connected => {
                 let people = snapshot.members.iter();
                 api::people_label(people.map(|m| (m.identity.as_str(), m.name.as_str()))).into()
             }
+            // Conectando ou reconectando a lista do motor pode estar vazia: fica o nome que havia.
+            Some(_) => self
+                .room
+                .as_ref()
+                .filter(|room| room.code == code)
+                .map_or_else(|| code.to_owned().into(), |room| room.label.clone()),
             None => code.to_owned().into(),
         }
     }
@@ -1290,8 +1295,8 @@ impl Peep {
             let reason = reason.clone().map(SharedString::from);
             return self.leave(reason, cx);
         }
-        // A temporária leva o nome de quem está nela, já com quem entrou ou saiu agora: o aviso
-        // de entrada usa o nome novo. Reconectando, a lista pode esvaziar: fica o nome que havia.
+        // A sala aberta que a lista ainda não tem leva o nome de quem o motor vê agora.
+        // Reconectando, a lista pode esvaziar: fica o nome que havia.
         if let Some(code) = self.room.as_ref().map(|room| room.code.clone())
             && snapshot.link == Link::Connected
         {
