@@ -56,14 +56,16 @@ type Server struct {
 	discord discordEvents
 	chat    *chat.Store
 	chatRL  *limiter
-	// changedRL caps POST /rooms/{code}/changed per room+identity (a burst of 5, then ~1 per 300 ms).
+	// changedRL caps POST /rooms/{code}/changed per room+identity (5 calls per 1.5 s window).
 	changedRL *limiter
-	previews  *previews
-	events    *events
+	// changedIPRL is the per-IP backstop for /changed, apart from chatRL so list polling behind one NAT cannot starve it.
+	changedIPRL *limiter
+	previews    *previews
+	events      *events
 }
 
 func New(cfg Config, store *rooms.Store, lk LiveKit, chats *chat.Store) *Server {
-	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), changedRL: newLimiter(5, 1500*time.Millisecond), previews: &previews{m: map[stillKey]still{}}, events: newEvents()}
+	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), changedRL: newLimiter(5, 1500*time.Millisecond), changedIPRL: newLimiter(600, time.Minute), previews: &previews{m: map[stillKey]still{}}, events: newEvents()}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -307,6 +309,7 @@ func (s *Server) SweepLoop(ctx context.Context, every time.Duration) {
 		s.loginRL.prune(time.Now())
 		s.chatRL.prune(time.Now())
 		s.changedRL.prune(time.Now())
+		s.changedIPRL.prune(time.Now())
 		s.sweep(ctx)
 	}
 }
@@ -390,7 +393,9 @@ func (s *Server) rateLimit(h http.Handler) http.Handler {
 			l = s.chatRL // clients poll the list every 5 s and hold the event stream; that must not eat the join/create budget
 		case strings.HasSuffix(p, "/messages") || strings.HasSuffix(p, "/files"):
 			l = s.chatRL // chatting needs more than the join/create budget
-		case strings.Contains(p, "/preview") || strings.HasSuffix(p, "/changed"):
+		case r.Method == http.MethodPost && strings.HasSuffix(p, "/changed"):
+			l = s.changedIPRL
+		case strings.Contains(p, "/preview"):
 			l = s.chatRL // a still a minute per streamer, fetched by everyone outside the room
 		default:
 			l = s.rl

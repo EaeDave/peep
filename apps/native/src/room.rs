@@ -914,7 +914,9 @@ impl Engine {
         let mut background = JoinSet::new();
         let me = room.local_participant();
         let still = self.still.clone();
-        let mut was_deafened = told.borrow().1;
+        // Starts false: deafening during the publish wait is announced by the first attribute set
+        // (mute during the wait rides the track_published webhook).
+        let mut was_deafened = false;
         background.spawn(async move {
             while told.changed().await.is_ok() {
                 let (identity, deafened) = told.borrow_and_update().clone();

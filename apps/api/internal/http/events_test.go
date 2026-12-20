@@ -159,6 +159,8 @@ func TestRoomChanged(t *testing.T) {
 	if w := request(h, "POST", "/rooms/GDN-K22/changed?identity=bia-2", "inv", ""); w.Code != http.StatusForbidden {
 		t.Fatalf("not in room: %d", w.Code)
 	}
+	// Past the coalesce window: a stray signal from the 401/403 would be its own block, caught below.
+	time.Sleep(50 * time.Millisecond)
 	if w := request(h, "POST", "/rooms/GDN-K22/changed?identity=rafa-1", "inv", ""); w.Code != http.StatusNoContent {
 		t.Fatalf("changed: %d %s", w.Code, w.Body)
 	}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/livekit/protocol/livekit"
 )
@@ -113,12 +114,8 @@ func (s *Server) roomChanged(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity := r.URL.Query().Get("identity")
-	if identity == "" {
-		writeErr(w, http.StatusBadRequest, "missing identity")
-		return
-	}
-	if !s.changedRL.allow(code+"/"+identity, time.Now()) {
-		writeErr(w, http.StatusTooManyRequests, "rate limited")
+	if identity == "" || len(identity) > 64 || !utf8.ValidString(identity) {
+		writeErr(w, http.StatusBadRequest, "invalid identity")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -131,6 +128,10 @@ func (s *Server) roomChanged(w http.ResponseWriter, r *http.Request) {
 	}
 	if !slices.ContainsFunc(res.Participants, func(p *livekit.ParticipantInfo) bool { return p.Identity == identity }) {
 		writeErr(w, http.StatusForbidden, "not in this room")
+		return
+	}
+	if !s.changedRL.allow(code+"/"+identity, time.Now()) {
+		writeErr(w, http.StatusTooManyRequests, "rate limited")
 		return
 	}
 	// Private rooms are not listed, like in the webhook: nothing to announce.
