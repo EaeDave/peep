@@ -196,6 +196,7 @@ impl Render for Connect {
                     .when(self.back, |row| {
                         row.child(
                             Button::new("cancelar")
+                                .active(theme::sink)
                                 .outline()
                                 .label("Cancelar")
                                 .on_click(
@@ -205,6 +206,7 @@ impl Render for Connect {
                     })
                     .child(
                         Button::new("conectar")
+                            .active(theme::sink)
                             .primary()
                             .label(if self.only_name.is_some() {
                                 "Entrar"

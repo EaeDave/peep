@@ -1196,7 +1196,7 @@ async fn screen_sound(
         let warned = until(ana_state, |s| {
             s.media_error
                 .as_ref()
-                .is_some_and(|(_, why)| why.starts_with("A tela segue sem som"))
+                .is_some_and(|(_, why)| why == "Tela sem som")
         })
         .await;
         let fps = rate(&screen).await;

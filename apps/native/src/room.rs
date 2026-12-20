@@ -504,8 +504,8 @@ struct Watching {
 
 /// De quanto em quanto tempo o `Snapshot` pode mudar: 20 vezes por segundo.
 const TICK: Duration = Duration::from_millis(50);
-const LOST: &str = "A conexão com a sala caiu.";
-const REFUSED: &str = "O servidor recusou a entrada na sala.";
+const LOST: &str = "Conexão com a sala caiu";
+const REFUSED: &str = "Entrada recusada";
 
 #[derive(Clone, Copy)]
 /// Qual dispositivo parou, com a geração dele: o aviso atrasado de um que já foi trocado não
@@ -1269,7 +1269,7 @@ fn refusal(error: &RoomError) -> &'static str {
         {
             REFUSED
         }
-        _ => "Não deu para conectar à sala.",
+        _ => "Sala não conectou",
     }
 }
 
@@ -1277,10 +1277,10 @@ fn refusal(error: &RoomError) -> &'static str {
 fn farewell(reason: DisconnectReason) -> Option<String> {
     let why = match reason {
         DisconnectReason::ClientInitiated => return None,
-        DisconnectReason::ParticipantRemoved => "Você foi removido da sala.",
-        DisconnectReason::RoomDeleted | DisconnectReason::RoomClosed => "A sala foi fechada.",
-        DisconnectReason::DuplicateIdentity => "Você entrou nesta sala por outro lugar.",
-        DisconnectReason::ServerShutdown => "O servidor foi desligado.",
+        DisconnectReason::ParticipantRemoved => "Removido da sala",
+        DisconnectReason::RoomDeleted | DisconnectReason::RoomClosed => "Sala fechada",
+        DisconnectReason::DuplicateIdentity => "Aberta em outro lugar",
+        DisconnectReason::ServerShutdown => "Servidor desligado",
         DisconnectReason::JoinFailure => REFUSED,
         _ => LOST,
     };

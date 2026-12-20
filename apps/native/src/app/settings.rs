@@ -125,8 +125,9 @@ struct Preview {
 }
 
 /// Os atalhos que o app tem de verdade (`main.rs` e o campo do chat).
-const SHORTCUTS: [(&str, &str); 9] = [
+const SHORTCUTS: [(&str, &str); 10] = [
     ("Ctrl B", "Recolher ou abrir a lateral"),
+    ("Ctrl M", "Silenciar ou abrir o microfone"),
     ("Ctrl Q", "Fechar o Peep"),
     ("F", "Tela cheia na sala"),
     ("C", "Câmeras na tela cheia"),
@@ -481,6 +482,7 @@ impl Peep {
         let (muted, line, sidebar) = (theme.muted_foreground, theme.sidebar_border, theme.sidebar);
         let nav = Section::ALL.map(|section| {
             Button::new(SharedString::from(format!("secao-{section:?}")))
+                .active(theme::sink)
                 .ghost()
                 .selected(section == settings.section)
                 .w_full()
@@ -561,6 +563,7 @@ impl Peep {
                                             .gap_1()
                                             .child(
                                                 Button::new("fechar-configuracoes")
+                                                    .active(theme::sink)
                                                     .ghost()
                                                     .icon(Icon::new(IconName::X))
                                                     .tooltip("Fechar")
@@ -603,6 +606,7 @@ impl Peep {
         let noise = |id: &'static str, label: &'static str, value: Noise| {
             let active = self.config.noise == value;
             Button::new(id)
+                .active(theme::sink)
                 .outline()
                 .w(px(164.))
                 .h(theme::HEIGHT_LG)
@@ -795,6 +799,7 @@ impl Peep {
         let button = match &state {
             UpdateState::Ready(_) => Some(
                 Button::new("reiniciar")
+                    .active(theme::sink)
                     .primary()
                     .small()
                     .label("Reiniciar")
@@ -802,6 +807,7 @@ impl Peep {
             ),
             UpdateState::Idle | UpdateState::Failed(_) => Some(
                 Button::new("procurar")
+                    .active(theme::sink)
                     .small()
                     .label("Procurar")
                     .on_click(|_, _, _| update::check_now()),
@@ -881,11 +887,18 @@ impl Peep {
                             );
                         }
                         let remove = url.clone();
-                        row.child(Button::new(id("usar")).outline().label("Trocar").on_click(
-                            cx.listener(move |this, _, _, cx| this.switch_server(&url, cx)),
-                        ))
+                        row.child(
+                            Button::new(id("usar"))
+                                .active(theme::sink)
+                                .outline()
+                                .label("Trocar")
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.switch_server(&url, cx)),
+                                ),
+                        )
                         .child(
                             Button::new(id("remover"))
+                                .active(theme::sink)
                                 .ghost()
                                 .icon(Icon::new(IconName::Trash))
                                 .tooltip("Remover")
@@ -916,6 +929,7 @@ impl Peep {
                             )
                             .child(
                                 Button::new("adicionar-servidor")
+                                    .active(theme::sink)
                                     .primary()
                                     .h(theme::HEIGHT_LG)
                                     .label("Adicionar")

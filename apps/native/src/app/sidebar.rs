@@ -23,7 +23,10 @@ use gpui_kit::{
     Styled as _, StyledImage as _, Task, Window, div, img, prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{Active, Face, Peep, RAIL, SIDEBAR, Section, avatar, faces, live_badge, people, tint};
+use super::{
+    Active, Face, Peep, RAIL, SIDEBAR, Section, ToggleCamera, ToggleMuted, ToggleScreen, avatar,
+    faces, live_badge, people, tint,
+};
 use crate::api::{self, Room, Server};
 use crate::music;
 use crate::room::{Feed, Link};
@@ -276,6 +279,7 @@ impl Peep {
         // Botão de verdade: entra no Tab e abre com Enter. O menu troca entre os servidores
         // salvos e põe o botão dentro de outro elemento: a altura vem escrita, sem a borda.
         let server = Button::new("servidor")
+            .active(theme::sink)
             .ghost()
             .w_full()
             .h(theme::BAR - px(1.))
@@ -322,6 +326,7 @@ impl Peep {
                 }))
         };
         let create = Button::new("criar-sala")
+            .active(theme::sink)
             .ghost()
             .small()
             .icon(Icon::new(IconName::Plus))
@@ -376,7 +381,7 @@ impl Peep {
             .when_some(self.room.as_ref(), |sidebar, room| {
                 sidebar.child(self.connected(room, rail, cx))
             })
-            .child(self.user(rail, cx))
+            .child(self.user(rail, window, cx))
     }
 
     /// Uma sala da lista e quem está nela. A sala aberta mostra as pessoas como o motor vê, ao
@@ -396,6 +401,7 @@ impl Peep {
         };
         let code = room.code.clone();
         let enter = Button::new(SharedString::from(format!("sala-{}", room.code)))
+            .active(theme::sink)
             .ghost()
             .selected(open.is_some())
             .on_click(cx.listener(move |this, _, _, cx| this.enter(code.clone(), cx)));
@@ -444,16 +450,37 @@ impl Peep {
                 people.extend(self.thumb(&room.code, face, cx));
             }
         }
+        // A sala em que acabei de entrar acende e apaga.
+        let glow = open.filter(|_| !cx.reduce_motion()).map_or(0., |open| {
+            theme::fade_out(open.entered.elapsed(), theme::MOTION_GLOW)
+        });
+        if glow > 0. {
+            window.request_animation_frame();
+        }
+        let action = cx.theme().primary;
         v_flex()
             .child(
-                enter.w_full().h(theme::HEIGHT_MD).px_2().child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .child(icon.small())
-                        .child(label),
-                ),
+                div()
+                    .relative()
+                    .child(
+                        enter.w_full().h(theme::HEIGHT_MD).px_2().child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(icon.small())
+                                .child(label),
+                        ),
+                    )
+                    .when(glow > 0., |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(theme::RADIUS)
+                                .bg(action.opacity(theme::GLOW * glow)),
+                        )
+                    }),
             )
             .children(people)
             .into_any_element()
@@ -540,6 +567,7 @@ impl Peep {
             .anchor(Anchor::TopLeft)
             .trigger(
                 Button::new(SharedString::from(format!("abrir-{}", face.identity)))
+                    .active(theme::sink)
                     .ghost()
                     .w_full()
                     .h(theme::HEIGHT_MD)
@@ -616,6 +644,7 @@ impl Peep {
             _ => ("Conectando", theme::WARNING),
         };
         let leave = Button::new("sair")
+            .active(theme::sink)
             .ghost()
             .icon(Icon::new(IconName::LogOut).text_color(rgb(theme::LIVE)))
             .tooltip("Sair da sala")
@@ -646,13 +675,19 @@ impl Peep {
         let sharing = snapshot.and_then(|snapshot| snapshot.sharing);
         let camera = snapshot.is_some_and(|snapshot| snapshot.camera);
         let screen = Button::new("tela")
+            .active(theme::sink)
             .outline()
             .w_full()
             .icon(Icon::new(IconName::Monitor))
             .label("Tela")
             .disabled(!ready)
             .selected(sharing.is_some())
-            .tooltip("Compartilhar tela (Ctrl+Shift+S)");
+            .map(|button| match sharing {
+                Some(_) => button.tooltip_with_action("Parar tela", &ToggleScreen, Some("Sala")),
+                None => {
+                    button.tooltip_with_action("Compartilhar tela", &ToggleScreen, Some("Sala"))
+                }
+            });
         let screen = match sharing {
             Some(sharing) => Popover::new("menu-tela")
                 .anchor(Anchor::BottomLeft)
@@ -664,16 +699,21 @@ impl Peep {
                 .into_any_element(),
         };
         let camera = Button::new("camera")
+            .active(theme::sink)
             .outline()
             .w_full()
             .icon(Icon::new(IconName::Video))
             .label("Câmera")
             .disabled(!ready || (!camera && !self.has_camera))
             .selected(camera)
-            .tooltip(if camera || self.has_camera {
-                "Câmera (Ctrl+Shift+C)"
-            } else {
-                "Nenhuma câmera"
+            .map(|button| match (camera, self.has_camera) {
+                (true, _) => {
+                    button.tooltip_with_action("Desligar câmera", &ToggleCamera, Some("Sala"))
+                }
+                (false, true) => {
+                    button.tooltip_with_action("Ligar câmera", &ToggleCamera, Some("Sala"))
+                }
+                (false, false) => button.tooltip("Nenhuma câmera"),
             })
             .on_click(cx.listener(|this, _, window, _| this.toggle_camera(window)));
         v_flex()
@@ -693,8 +733,8 @@ impl Peep {
     }
 
     /// O painel da pessoa: quem ela é, microfone e som. Vale dentro e fora de sala.
-    fn user(&self, rail: bool, cx: &mut Context<Self>) -> Div {
-        let line = cx.theme().sidebar_border;
+    fn user(&self, rail: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (line, foreground) = (cx.theme().sidebar_border, cx.theme().sidebar_foreground);
         let (muted, deafened) = (
             self.config.muted || self.config.deafened,
             self.config.deafened,
@@ -703,51 +743,59 @@ impl Peep {
         let snapshot = self.room.as_ref().and_then(|room| room.snapshot.as_ref());
         let mic_error = snapshot.and_then(|snapshot| snapshot.mic_error.clone());
         let output_error = snapshot.and_then(|snapshot| snapshot.output_error.clone());
-        let toggle =
-            |id: &'static str, off: bool, broken: bool, on_icon: IconName, off_icon: IconName| {
-                let icon = Icon::new(if off || broken { off_icon } else { on_icon });
-                Button::new(id).ghost().small().icon(match (off, broken) {
-                    (true, _) => icon.text_color(rgb(theme::LIVE)),
-                    (false, true) => icon.text_color(rgb(theme::WARNING)),
-                    (false, false) => icon,
-                })
+        // Desligado fica vermelho e quebrado amarelo, com a cor andando até lá.
+        let toggle = |id: &'static str,
+                      (off, broken): (bool, bool),
+                      (on_icon, off_icon): (IconName, IconName),
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+            let color = match (off, broken) {
+                (true, _) => rgb(theme::LIVE).into(),
+                (false, true) => rgb(theme::WARNING).into(),
+                (false, false) => foreground,
             };
-        let tip = |error: Option<String>, label: &'static str| {
-            error.map_or_else(|| SharedString::from(label), SharedString::from)
+            let motion = theme::motion(theme::MOTION_FAST);
+            let color = transition((id, "cor"), color, motion, window, cx);
+            let icon = Icon::new(if off || broken { off_icon } else { on_icon });
+            Button::new(id)
+                .active(theme::sink)
+                .ghost()
+                .small()
+                .icon(icon.text_color(color))
         };
         let mic = toggle(
             "microfone",
-            muted,
-            mic_error.is_some(),
-            IconName::Mic,
-            IconName::MicOff,
-        )
-        .tooltip(tip(
-            mic_error,
-            if muted {
-                "Abrir microfone"
-            } else {
-                "Fechar microfone"
-            },
-        ))
+            (muted, mic_error.is_some()),
+            (IconName::Mic, IconName::MicOff),
+            window,
+            cx,
+        );
+        let mic = match mic_error {
+            Some(error) => mic.tooltip(error),
+            None if muted => mic.tooltip_with_action("Abrir microfone", &ToggleMuted, None),
+            None => mic.tooltip_with_action("Silenciar microfone", &ToggleMuted, None),
+        }
         .on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx)));
         let sound = toggle(
             "som",
-            deafened,
-            output_error.is_some(),
-            IconName::Headphones,
-            IconName::HeadphoneOff,
+            (deafened, output_error.is_some()),
+            (IconName::Headphones, IconName::HeadphoneOff),
+            window,
+            cx,
         )
-        .tooltip(tip(
-            output_error,
-            if deafened {
-                "Ligar som"
-            } else {
-                "Desligar som"
+        .tooltip(output_error.map_or_else(
+            || {
+                SharedString::from(if deafened {
+                    "Ligar som"
+                } else {
+                    "Desligar som"
+                })
             },
+            SharedString::from,
         ))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_deafened(cx)));
         let gear = Button::new("configuracoes")
+            .active(theme::sink)
             .ghost()
             .small()
             .icon(Icon::new(IconName::Settings))

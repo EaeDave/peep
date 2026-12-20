@@ -21,7 +21,8 @@ use gpui_kit::{
 };
 
 use super::{
-    Active, Face, Peep, avatar, column, column_cameras, faces, live_badge, my_column_camera, tint,
+    Active, Back, Face, Peep, ToggleCameras, ToggleFullscreen, ToggleSidebar, avatar, column,
+    column_cameras, faces, live_badge, my_column_camera, tint,
 };
 use crate::config::Corner;
 use crate::music;
@@ -145,6 +146,7 @@ impl Peep {
             .relative()
             .child(
                 Button::new("chat")
+                    .active(theme::sink)
                     .ghost()
                     .selected(self.chat_open)
                     .icon(Icon::new(IconName::MessageSquare))
@@ -295,9 +297,10 @@ impl Peep {
             .border_color(border)
             .child(
                 Button::new("lateral")
+                    .active(theme::sink)
                     .ghost()
                     .icon(Icon::new(IconName::PanelLeft))
-                    .tooltip("Lateral")
+                    .tooltip_with_action("Lateral", &ToggleSidebar, None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
             .child(
@@ -320,9 +323,18 @@ impl Peep {
             .children(self.update_ready_button(cx))
             .child(
                 Button::new("convite")
+                    .active(theme::sink)
                     .ghost()
-                    .icon(Icon::new(IconName::UserPlus))
-                    .tooltip("Copiar link")
+                    .icon(if self.copied.is_some() {
+                        Icon::new(IconName::Check).text_color(rgb(theme::SPEAKING))
+                    } else {
+                        Icon::new(IconName::UserPlus)
+                    })
+                    .tooltip(if self.copied.is_some() {
+                        "Link copiado"
+                    } else {
+                        "Copiar link"
+                    })
                     // A sala aberta só tem link depois que alguém entrou de fato.
                     .disabled(!self.in_room())
                     .on_click(cx.listener(|this, _, window, cx| this.copy_invite(window, cx))),
@@ -330,6 +342,7 @@ impl Peep {
             .when(private, |bar| {
                 bar.child(
                     Button::new("trocar-link")
+                        .active(theme::sink)
                         .ghost()
                         .icon(Icon::new(IconName::RefreshCw))
                         .tooltip("Trocar link")
@@ -425,6 +438,7 @@ impl Peep {
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
                                     Button::new("mais-cameras")
+                                        .active(theme::sink)
                                         .small()
                                         .label(format!("+{rest}"))
                                         .tooltip("Ver todas fora da tela cheia")
@@ -451,16 +465,17 @@ impl Peep {
     }
 
     fn fullscreen_button(&self, id: &'static str, full: bool, cx: &mut Context<Self>) -> Button {
-        let (icon, tip) = if full {
-            (IconName::Minimize, "Sair da tela cheia (Esc)")
+        let button = Button::new(id).active(theme::sink).ghost();
+        let button = if full {
+            button
+                .icon(Icon::new(IconName::Minimize))
+                .tooltip_with_action("Sair da tela cheia", &Back, Some("Sala"))
         } else {
-            (IconName::Maximize, "Tela cheia (F)")
+            button
+                .icon(Icon::new(IconName::Maximize))
+                .tooltip_with_action("Tela cheia", &ToggleFullscreen, Some("Sala"))
         };
-        Button::new(id)
-            .ghost()
-            .icon(Icon::new(icon))
-            .tooltip(tip)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_fullscreen(window, cx)))
+        button.on_click(cx.listener(|this, _, window, cx| this.toggle_fullscreen(window, cx)))
     }
 
     /// Todos os blocos, em linhas centradas.
@@ -593,6 +608,7 @@ impl Peep {
         let (background, radius) = (theme.background, theme::RADIUS_TILE);
         let identity = face.identity.to_string();
         let watch = Button::new(SharedString::from(format!("assistir-{}", face.identity)))
+            .active(theme::sink)
             .label("Assistir")
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.watch(Some((identity.clone(), Feed::Screen)), cx)
@@ -821,10 +837,18 @@ impl Peep {
             )
             .child(
                 Button::new("voltar-grade")
+                    .active(theme::sink)
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Close))
-                    .tooltip("Voltar para a grade (Esc)")
+                    // Em tela cheia o Esc sai dela antes: o atalho só vale fora.
+                    .map(|button| {
+                        if full {
+                            button.tooltip("Voltar para a grade")
+                        } else {
+                            button.tooltip_with_action("Voltar para a grade", &Back, Some("Sala"))
+                        }
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.watch(None, cx))),
             );
         let volume = face
@@ -836,6 +860,7 @@ impl Peep {
                     .anchor(Anchor::BottomRight)
                     .trigger(
                         Button::new("abrir-volume-transmissao")
+                            .active(theme::sink)
                             .ghost()
                             .icon(Icon::new(IconName::Volume2))
                             .tooltip("Volume da transmissão"),
@@ -846,14 +871,19 @@ impl Peep {
         let on = self.config.fullscreen_cameras;
         let cameras = full.then(|| {
             Button::new("cameras")
+                .active(theme::sink)
                 .ghost()
                 .selected(on)
                 .icon(Icon::new(IconName::Video))
-                .tooltip(if on {
-                    "Esconder as câmeras (C)"
-                } else {
-                    "Mostrar as câmeras (C)"
-                })
+                .tooltip_with_action(
+                    if on {
+                        "Esconder as câmeras"
+                    } else {
+                        "Mostrar as câmeras"
+                    },
+                    &ToggleCameras,
+                    Some("Sala"),
+                )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_cameras(window, cx)))
         });
         let column = if full && on {
