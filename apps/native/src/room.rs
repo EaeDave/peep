@@ -80,9 +80,13 @@ const DEAFENED: &str = "ensurdecido";
 /// O nome do Peep Music na sala. Ele entra mais baixo que as vozes.
 pub const MUSIC_NAME: &str = "Peep Music";
 
-/// O volume de quem ainda não foi ajustado: o normal, e 40% para o Peep Music.
-pub fn default_volume(name: &str) -> f32 {
-    if name == MUSIC_NAME { 0.4 } else { 1.0 }
+/// O volume de quem ainda não foi ajustado, pela identidade: o normal, e 40% para o Peep Music.
+pub fn default_volume(identity: &str) -> f32 {
+    if identity == crate::music::BOT {
+        0.4
+    } else {
+        1.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -664,7 +668,7 @@ impl Engine {
             .get(identity)
             .or_else(|| saved.get(name))
             .copied()
-            .unwrap_or_else(|| default_volume(name))
+            .unwrap_or_else(|| default_volume(identity))
     }
 
     /// Abre ou fecha o microfone conforme o estado. Fechado, a trilha fica muda para os outros.

@@ -24,7 +24,7 @@ use super::search;
 use super::tools::{self, Tools};
 use super::{
     Command, Failure, PATIENCE, Playing, Refusal, Server, State, Status, Step, Track, clock,
-    next_step, on_runtime, parse_state, rank, thumbnail, video_id,
+    next_step, on_runtime, parse_state, rank, same_search, thumbnail, video_id,
 };
 use crate::api::HTTP;
 use crate::room::MUSIC_NAME;
@@ -203,6 +203,20 @@ impl Music {
         self.search.is_some()
     }
 
+    /// A lista aberta é a do texto `typed` do campo.
+    pub fn searching_for(&self, typed: &str) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|search| same_search(typed, &search.query))
+    }
+
+    /// A busca não deu certo: o Enter busca de novo.
+    pub fn search_failed(&self) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|search| matches!(search.results, Results::Failed(_)))
+    }
+
     pub fn has_notice(&self) -> bool {
         self.notice.is_some()
     }
@@ -271,7 +285,63 @@ impl Music {
     }
 
     fn redownload(&mut self, id: String, cx: &mut Context<Self>) {
-        self.call(self.server.clone().redownload(id), cx);
+        let server = self.server.clone();
+        let started = Instant::now();
+        cx.spawn(async move |this, cx| {
+            let answer = on_runtime(server.redownload(id))
+                .await
+                .unwrap_or(Err(Refusal::Offline));
+            this.update(cx, |this, cx| this.answered(answer, None, started, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// O serviço respondeu a um pedido: se quer o arquivo daqui, baixa e envia.
+    fn answered(
+        &mut self,
+        answer: Result<Option<String>, Refusal>,
+        track: Option<Track>,
+        started: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        match answer {
+            Ok(Some(id)) => {
+                let track = track
+                    .filter(|track| track.id == id)
+                    .unwrap_or_else(|| self.track_of(id));
+                self.deliver(track, started, cx);
+            }
+            Ok(None) => {}
+            Err(refusal) => self.tell(refusal.notice(), cx),
+        }
+    }
+
+    /// Os dados de uma música que está no estado; só o id se não está.
+    fn track_of(&self, id: String) -> Track {
+        let playing = self
+            .state
+            .current
+            .iter()
+            .filter(|playing| playing.video_id == id)
+            .map(|playing| (&playing.title, &playing.channel, playing.duration_ms));
+        let queued = self
+            .state
+            .queue
+            .iter()
+            .filter(|queued| queued.video_id == id)
+            .map(|queued| (&queued.title, &queued.channel, queued.duration_ms));
+        let (title, channel, duration_ms) = playing
+            .chain(queued)
+            .next()
+            .map(|(title, channel, ms)| (title.clone(), channel.clone(), ms))
+            .unwrap_or_else(|| (id.clone(), String::new(), 0));
+        Track {
+            id,
+            title,
+            channel,
+            duration_ms,
+        }
     }
 
     /// O yt-dlp e o Deno, se já estão neste PC. Se não, pede de novo e avisa.
@@ -424,12 +494,8 @@ impl Music {
             let answer = on_runtime(server.play(track.clone(), query))
                 .await
                 .unwrap_or(Err(Refusal::Offline));
-            this.update(cx, |this, cx| match (answer, track) {
-                (Ok(true), Some(track)) => this.deliver(track, started, cx),
-                (Ok(_), _) => {}
-                (Err(refusal), _) => this.tell(refusal.notice(), cx),
-            })
-            .ok();
+            this.update(cx, |this, cx| this.answered(answer, track, started, cx))
+                .ok();
         })
         .detach();
     }
@@ -565,19 +631,16 @@ async fn send(
     id: String,
     started: Instant,
 ) -> Result<(), &'static str> {
-    let (mut updated, mut redownloaded) = (false, false);
+    let (mut updated, mut redownloaded, mut uploads) = (false, false, 0);
     loop {
-        // O serviço desiste 30 s depois do pedido: um yt-dlp travado não passa disso.
-        let left = PATIENCE.saturating_sub(started.elapsed());
-        let failure = match tokio::time::timeout(left, attempt(&server, &tools, &id)).await {
-            Ok(Ok(())) => {
+        let failure = match attempt(&server, &tools, &id, started, &mut uploads).await {
+            Ok(()) => {
                 search::forget(&id);
                 return Ok(());
             }
-            Ok(Err(failure)) => failure,
-            Err(_) => Failure::Offline,
+            Err(failure) => failure,
         };
-        match next_step(&failure, started.elapsed(), updated, redownloaded) {
+        match next_step(&failure, started.elapsed(), updated, redownloaded, uploads) {
             Step::Retry if failure == Failure::Refused => {
                 redownloaded = true;
                 search::forget(&id);
@@ -585,20 +648,45 @@ async fn send(
             Step::Retry => tokio::time::sleep(Duration::from_secs(2)).await,
             Step::Update => {
                 updated = true;
-                search::update(&tools.ytdlp).await;
+                // Um `-U` travado também não passa dos 30 s.
+                let left = PATIENCE.saturating_sub(started.elapsed());
+                tokio::time::timeout(left, search::update(&tools.ytdlp))
+                    .await
+                    .ok();
             }
             Step::GiveUp(why) => {
                 search::forget(&id);
                 return Err(why);
+            }
+            // O envio já começou: o serviço cuida do prazo dele, sem `/failed` daqui.
+            Step::Stop => {
+                search::forget(&id);
+                return Ok(());
             }
         }
     }
 }
 
 /// Uma tentativa: baixa (ou continua o download, ou acha o arquivo já baixado) e envia do início.
-async fn attempt(server: &Arc<Server>, tools: &Tools, id: &str) -> Result<(), Failure> {
-    let file = search::download(tools, id).await?;
+/// O serviço desiste 30 s depois do pedido se nada chegou: até o envio começar, um yt-dlp travado
+/// não passa disso; depois, o envio só desiste parado.
+async fn attempt(
+    server: &Arc<Server>,
+    tools: &Tools,
+    id: &str,
+    started: Instant,
+    uploads: &mut u32,
+) -> Result<(), Failure> {
+    let file = if *uploads > 0 {
+        search::download(tools, id).await?
+    } else {
+        let left = PATIENCE.saturating_sub(started.elapsed());
+        tokio::time::timeout(left, search::download(tools, id))
+            .await
+            .map_err(|_| Failure::Offline)??
+    };
     let bytes = std::fs::read(&file).map_err(|_| Failure::Broken)?;
+    *uploads += 1;
     match server.clone().upload(id.to_owned(), bytes).await {
         Ok(()) => Ok(()),
         Err(Refusal::Status(StatusCode::BAD_REQUEST)) => Err(Failure::Refused),
@@ -823,7 +911,7 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
     .child(redownload(0, &playing.video_id));
     let queued = music.state.queue.iter().enumerate().map(|(index, item)| {
         let detail = match item.status {
-            Status::Waiting => format!("Aguardando conexão de {}", item.requested_by),
+            Status::Waiting => format!("Baixando no PC de {}", item.requested_by),
             Status::Failed => "Não deu para baixar".to_string(),
             Status::Ready => format!("{} · {}", item.channel, clock(item.duration_ms)),
         };

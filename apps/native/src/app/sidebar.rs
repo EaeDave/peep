@@ -596,7 +596,7 @@ impl Peep {
         let percent = volumes
             .get(face.name.as_ref())
             .copied()
-            .unwrap_or_else(|| crate::room::default_volume(&face.name))
+            .unwrap_or_else(|| crate::room::default_volume(&face.identity))
             * 100.;
         Some(
             v_flex()

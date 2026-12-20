@@ -1,6 +1,7 @@
 //! O yt-dlp e o Deno do Peep Music. Não vão dentro do executável: o app baixa os dois em segundo
 //! plano quando abre (logo depois de instalar ou atualizar, não no primeiro `/play`), confere o
-//! SHA-256 oficial de cada um antes de gravar, e guarda na pasta de dados. O yt-dlp se atualiza
+//! SHA-256 publicado na release de cada um antes de gravar (pega download corrompido, não uma
+//! release adulterada), e guarda na pasta de dados. O yt-dlp se atualiza
 //! sozinho; o Deno fica nesta versão (2.3 ou mais nova: o download do YouTube precisa dele).
 
 use std::io::Read as _;
@@ -68,6 +69,9 @@ pub fn prepare() {
         return;
     }
     RUNTIME.spawn(async {
+        // Sobras de um download cortado (saiu da sala, fechou o app). Só roda sem as ferramentas
+        // ou ao abrir o app: nenhum download em curso.
+        std::fs::remove_dir_all(downloads()).ok();
         if let Err(error) = install().await {
             log::warn!("peep music: ferramentas: {error:#}");
         }

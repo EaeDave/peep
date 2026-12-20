@@ -115,8 +115,6 @@ fn main() {
         update::from_terminal();
     }
     update::start();
-    // O yt-dlp e o Deno do Peep Music, logo depois de instalar ou atualizar.
-    music::tools::prepare();
 
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
     // O sistema entrega o link `peep://` como argumento.
@@ -134,6 +132,8 @@ fn main() {
             Claim::First(incoming) => {
                 open_log_file();
                 room::clean_leftover_sound();
+                // O yt-dlp e o Deno do Peep Music, logo depois de instalar ou atualizar.
+                music::tools::prepare();
                 break incoming;
             }
             Claim::Second if waits > 0 => {
@@ -367,6 +367,7 @@ fn open_window(cx: &mut App) {
 
 /// Fecha o app. Numa sala, o som de saída toca antes, como o cliente web faz ao fechar.
 fn quit(cx: &mut App) {
+    music::stop_all();
     // Solto, o ícone sai da bandeja na hora (no Windows ficaria até passar o mouse por cima).
     cx.global_mut::<Shell>().tray = None;
     // O processo sai sem esperar a thread do som da tela, que tiraria a fonte virtual dele.

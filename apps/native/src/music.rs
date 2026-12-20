@@ -16,6 +16,7 @@ use reqwest::{RequestBuilder, StatusCode, header};
 use serde::Deserialize;
 
 pub use self::panel::{Music, bot_label, card, pill, popup};
+pub use self::search::stop_all;
 use crate::api::{HTTP, RUNTIME};
 
 /// A identidade do bot na sala.
@@ -58,6 +59,11 @@ pub fn command(text: &str) -> Option<Command> {
         "/stop" => Command::Stop,
         _ => return None,
     })
+}
+
+/// A lista aberta para `query` ainda é a do texto no campo; mudou a busca, a lista é de outra.
+pub fn same_search(typed: &str, query: &str) -> bool {
+    matches!(command(typed), Some(Command::Play(Some(text))) if text == query)
 }
 
 /// O id de um vídeo do YouTube: vira caminho de URL e argumento do yt-dlp, então só este formato.
@@ -150,13 +156,29 @@ pub enum Step {
     /// Atualizar o yt-dlp e tentar mais uma vez.
     Update,
     GiveUp(&'static str),
+    /// O envio já tinha começado: o serviço já conta com a música e cuida do prazo dele. Para sem
+    /// avisar falha.
+    Stop,
 }
 
+/// Quantas vezes o envio começa antes de parar.
+const UPLOADS: u32 = 3;
+
 /// A decisão depois de uma falha, `elapsed` depois do pedido. `updated`: o yt-dlp já foi
-/// atualizado nesta música; `redownloaded`: o arquivo recusado já foi baixado de novo.
-pub fn next_step(failure: &Failure, elapsed: Duration, updated: bool, redownloaded: bool) -> Step {
+/// atualizado nesta música; `redownloaded`: o arquivo recusado já foi baixado de novo;
+/// `uploads`: quantas vezes o envio começou. Os 30 s só valem até o envio começar.
+pub fn next_step(
+    failure: &Failure,
+    elapsed: Duration,
+    updated: bool,
+    redownloaded: bool,
+    uploads: u32,
+) -> Step {
     match failure {
         Failure::Restricted(why) => Step::GiveUp(*why),
+        _ if uploads >= UPLOADS => Step::Stop,
+        Failure::Refused if uploads > 0 && redownloaded => Step::Stop,
+        _ if uploads > 0 => Step::Retry,
         // O serviço já tirou a música da fila: não adianta continuar.
         _ if elapsed >= PATIENCE => Step::GiveUp(match failure {
             Failure::Offline => "Sem conexão por 30 segundos",
@@ -352,10 +374,10 @@ impl Server {
         send(self.room_post("remove", body)).await.map(drop)
     }
 
-    /// Apaga a música do cache do servidor: da próxima vez que tocar, alguém baixa de novo.
-    pub async fn redownload(self: Arc<Self>, id: String) -> Result<(), Refusal> {
+    /// Apaga a música do cache do servidor. Devolve a música se o serviço quer o arquivo daqui.
+    pub async fn redownload(self: Arc<Self>, id: String) -> Result<Option<String>, Refusal> {
         let body = serde_json::json!({ "identity": self.identity, "videoId": id });
-        send(self.room_post("redownload", body)).await.map(drop)
+        needed(send(self.room_post("redownload", body)).await?, Some(id)).await
     }
 
     /// Desiste da música `id`: o serviço tira da fila e avisa no chat.
@@ -365,17 +387,14 @@ impl Server {
         send(self.room_post("failed", body)).await.map(drop)
     }
 
-    /// Pede a música, ou só `/play` sem ela. Devolve se o serviço quer o arquivo daqui.
+    /// Pede a música, ou só `/play` sem ela. Devolve a música que o serviço quer daqui: a pedida,
+    /// ou a que o `/play` sozinho pôs de volta (o `videoId` da resposta).
     pub async fn play(
         self: Arc<Self>,
         track: Option<Track>,
         query: Option<String>,
-    ) -> Result<bool, Refusal> {
-        #[derive(Deserialize)]
-        struct Answer {
-            #[serde(default)]
-            need: bool,
-        }
+    ) -> Result<Option<String>, Refusal> {
+        let asked = track.as_ref().map(|track| track.id.clone());
         let mut body = serde_json::json!({ "identity": self.identity });
         if let Some(track) = track {
             body["videoId"] = track.id.as_str().into();
@@ -387,12 +406,7 @@ impl Server {
         if let Some(query) = query {
             body["query"] = query.into();
         }
-        let response = send(self.room_post("play", body)).await?;
-        // Corpo vazio ou outro: sem pedido de arquivo.
-        Ok(response
-            .json::<Answer>()
-            .await
-            .is_ok_and(|answer| answer.need))
+        needed(send(self.room_post("play", body)).await?, asked).await
     }
 
     pub async fn state(self: Arc<Self>) -> Result<State, Refusal> {
@@ -420,21 +434,45 @@ impl Server {
             .map_err(|_| Refusal::Offline)
     }
 
-    /// Envia o arquivo como o yt-dlp baixou. 409 (outro envio chegou antes) também serve.
+    /// Envia o arquivo como o yt-dlp baixou. 409 (outro envio chegou antes) também serve: um
+    /// envio meu que caiu o serviço troca pelo novo.
     pub async fn upload(self: Arc<Self>, id: String, file: Vec<u8>) -> Result<(), Refusal> {
-        let request = HTTP
+        // Sem limite total (o arquivo tem alguns MB e a conexão pode ser lenta): só desiste
+        // parado, como os downloads do atualizador.
+        let request = crate::update::HTTP
             .put(format!("{}/files/{id}", self.url))
             .query(&[("room", &self.code), ("identity", &self.identity)])
             .bearer_auth(&self.secret)
             .header(header::CONTENT_TYPE, "audio/webm")
-            // O limite de 8 s do cliente é para consultas; o arquivo tem alguns MB.
-            .timeout(PATIENCE)
             .body(file);
         match send(request).await {
             Err(Refusal::Status(StatusCode::CONFLICT)) => Ok(()),
             other => other.map(drop),
         }
     }
+}
+
+/// A música que a resposta de `/play` ou `/redownload` pede: `need` e o `videoId` dela, ou
+/// `asked` quando o serviço não diz qual.
+async fn needed(
+    response: reqwest::Response,
+    asked: Option<String>,
+) -> Result<Option<String>, Refusal> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Answer {
+        #[serde(default)]
+        need: bool,
+        #[serde(default)]
+        video_id: Option<String>,
+    }
+    // Corpo vazio ou outro: sem pedido de arquivo.
+    Ok(response
+        .json::<Answer>()
+        .await
+        .ok()
+        .filter(|answer| answer.need)
+        .and_then(|answer| answer.video_id.filter(|id| valid_id(id)).or(asked)))
 }
 
 #[cfg(test)]
@@ -497,41 +535,84 @@ mod tests {
     }
 
     #[test]
+    fn enter_takes_the_result_only_for_the_text_it_was_searched_for() {
+        assert!(same_search("/play lua", "lua"));
+        assert!(same_search("/play lua ", "lua"));
+        assert!(!same_search("/play evidencias", "lua"));
+        assert!(!same_search("/play lu", "lua"));
+        assert!(!same_search("/play", "lua"));
+        assert!(!same_search("lua", "lua"));
+    }
+
+    #[test]
+    fn the_30_seconds_end_once_the_upload_starts() {
+        let late = PATIENCE + Duration::from_secs(60);
+        // Antes de enviar, passou de 30 s: desiste e avisa.
+        assert!(matches!(
+            next_step(&Failure::Offline, late, false, false, 0),
+            Step::GiveUp(_)
+        ));
+        // O envio já começou: manda de novo, sem prazo, e para sem avisar falha.
+        assert_eq!(
+            next_step(&Failure::Offline, late, false, false, 1),
+            Step::Retry
+        );
+        assert_eq!(
+            next_step(&Failure::Refused, late, false, false, 1),
+            Step::Retry
+        );
+        assert_eq!(
+            next_step(&Failure::Refused, late, false, true, 1),
+            Step::Stop
+        );
+        assert_eq!(
+            next_step(&Failure::Offline, late, false, false, UPLOADS),
+            Step::Stop
+        );
+    }
+
+    #[test]
     fn retry_until_30_seconds_then_give_up() {
         let second = Duration::from_secs(1);
         assert_eq!(
-            next_step(&Failure::Offline, second, false, false),
+            next_step(&Failure::Offline, second, false, false, 0),
             Step::Retry
         );
         assert_eq!(
-            next_step(&Failure::Offline, 29 * second, false, false),
+            next_step(&Failure::Offline, 29 * second, false, false, 0),
             Step::Retry
         );
         assert!(matches!(
-            next_step(&Failure::Offline, PATIENCE, false, false),
+            next_step(&Failure::Offline, PATIENCE, false, false, 0),
             Step::GiveUp(_)
         ));
         // Vídeo restrito falha na hora, com o motivo.
         assert_eq!(
-            next_step(&Failure::Restricted("Vídeo privado"), second, false, false),
+            next_step(
+                &Failure::Restricted("Vídeo privado"),
+                second,
+                false,
+                false,
+                0
+            ),
             Step::GiveUp("Vídeo privado")
         );
         // yt-dlp quebrado: atualiza e tenta mais uma vez só.
         assert_eq!(
-            next_step(&Failure::Broken, second, false, false),
+            next_step(&Failure::Broken, second, false, false, 0),
             Step::Update
         );
         assert!(matches!(
-            next_step(&Failure::Broken, second, true, false),
+            next_step(&Failure::Broken, second, true, false, 0),
             Step::GiveUp(_)
         ));
         // Arquivo recusado: baixa de novo uma vez.
         assert_eq!(
-            next_step(&Failure::Refused, second, false, false),
+            next_step(&Failure::Refused, second, false, false, 0),
             Step::Retry
         );
         assert!(matches!(
-            next_step(&Failure::Refused, second, false, true),
+            next_step(&Failure::Refused, second, false, true, 0),
             Step::GiveUp(_)
         ));
     }

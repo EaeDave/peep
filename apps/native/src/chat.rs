@@ -638,6 +638,10 @@ impl Chat {
             "enter" => {
                 if music.update(cx, |music, cx| music.choose(None, cx)) {
                     self.clear(window, cx);
+                } else if music.read(cx).search_failed() {
+                    // Busca que falhou: o Enter vai para o campo e busca de novo.
+                    music.update(cx, |music, cx| music.close_search(cx));
+                    return false;
                 }
             }
             "escape" => music.update(cx, |music, cx| music.close_search(cx)),
@@ -783,7 +787,7 @@ impl Chat {
                 }
                 if let Some(music) = self.music.clone() {
                     // Mudou a busca: a lista é de outra.
-                    if !typed.starts_with("/play ") {
+                    if !music.read(cx).searching_for(&typed) {
                         music.update(cx, |music, cx| music.close_search(cx));
                     }
                     if music.read(cx).has_notice() {

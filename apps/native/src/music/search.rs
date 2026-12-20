@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 
 use serde::Deserialize;
 
@@ -18,19 +19,65 @@ fn command(ytdlp: &Path) -> tokio::process::Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Num grupo próprio: ao sair, o app mata o yt-dlp e o Deno que ele abriu de uma vez.
+    #[cfg(unix)]
+    command.process_group(0);
     // Sem isto o Windows abre um terminal a cada busca.
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command.creation_flags(CREATE_NO_WINDOW);
     command
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Os yt-dlp rodando agora, pelo pid.
+static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Tira o pid de [`RUNNING`] quando o yt-dlp termina ou quem espera desiste.
+struct Running(Option<u32>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            RUNNING.lock().unwrap().retain(|running| *running != pid);
+        }
+    }
+}
+
+/// Mata os yt-dlp rodando e o Deno de cada um. Ao sair do app: o runtime tokio nunca é solto, e o
+/// `kill_on_drop` só vale quando a tarefa cai.
+pub fn stop_all() {
+    for pid in RUNNING.lock().unwrap().drain(..) {
+        #[cfg(unix)]
+        // SAFETY: só manda um sinal ao grupo que o yt-dlp abriu (`process_group(0)`).
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            std::process::Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .ok();
+        }
+    }
 }
 
 /// Roda e devolve a saída; a falha já vem classificada pelo que o yt-dlp escreveu.
 async fn run(mut command: tokio::process::Command) -> Result<Vec<u8>, Failure> {
-    let output = command.output().await.map_err(|error| {
+    let opened = |error: std::io::Error| {
         // Antivírus apagou ou bloqueou o executável, por exemplo.
         log::warn!("peep music: yt-dlp não abriu: {error}");
         Failure::Broken
-    })?;
+    };
+    let child = command.spawn().map_err(opened)?;
+    let pid = child.id();
+    RUNNING.lock().unwrap().extend(pid);
+    let _running = Running(pid);
+    let output = child.wait_with_output().await.map_err(opened)?;
     if output.status.success() {
         return Ok(output.stdout);
     }
@@ -62,7 +109,7 @@ pub async fn search(ytdlp: PathBuf, query: String) -> Result<Vec<Track>, Failure
     search
         .args(["--flat-playlist", "-J", "--"])
         .arg(format!("ytsearch5:{query}"));
-    Ok(tracks(&run(search).await?))
+    tracks(&run(search).await?)
 }
 
 /// Os dados do vídeo de um link colado.
@@ -90,6 +137,10 @@ pub async fn download(tools: &Tools, id: &str) -> Result<PathBuf, Failure> {
     let dir = tools::downloads();
     std::fs::create_dir_all(&dir).map_err(|_| Failure::Broken)?;
     let file = dir.join(format!("{id}.webm"));
+    // O yt-dlp só dá este nome ao terminar: o arquivo já está inteiro.
+    if file.is_file() {
+        return Ok(file);
+    }
     let mut download = command(&tools.ytdlp);
     let runtime = runtime(tools);
     download
@@ -165,7 +216,7 @@ impl Entry {
 }
 
 /// Os resultados de `ytsearch5:` com `-J`.
-fn tracks(json: &[u8]) -> Vec<Track> {
+fn tracks(json: &[u8]) -> Result<Vec<Track>, Failure> {
     #[derive(Deserialize)]
     struct Found {
         #[serde(default)]
@@ -173,7 +224,7 @@ fn tracks(json: &[u8]) -> Vec<Track> {
     }
     serde_json::from_slice::<Found>(json)
         .map(|found| found.entries.into_iter().filter_map(Entry::track).collect())
-        .unwrap_or_default()
+        .map_err(|_| Failure::Broken)
 }
 
 /// O que o erro do yt-dlp quer dizer para quem pediu.
@@ -228,13 +279,13 @@ mod tests {
             {"id":"bbbbbbbbbbb","title":"Show inteiro","uploader":"Y","duration":3600},
             {"id":"../etc/pass","title":"x","duration":10}
         ]}"#;
-        let found = tracks(json);
+        let found = tracks(json).unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].duration_ms, 182_500);
         assert_eq!(found[0].channel, "Ana Castela");
         assert_eq!(found[1].channel, "Y");
         assert!(found[1].too_long());
-        assert!(tracks(b"lixo").is_empty());
+        assert_eq!(tracks(b"lixo"), Err(Failure::Broken));
     }
 
     #[test]
