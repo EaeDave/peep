@@ -25,6 +25,7 @@ use super::{
     tint,
 };
 use crate::config::Corner;
+use crate::music;
 use crate::room::{Feed, Link};
 use crate::theme;
 
@@ -207,7 +208,9 @@ impl Peep {
         let body = match room.snapshot.as_ref() {
             Some(snapshot) if snapshot.link != Link::Connecting => {
                 // shortcut: mostra só as 25 primeiras pessoas; paginar quando uma sala passar disso.
-                let faces = faces(&snapshot.members);
+                // O Peep Music aparece na lateral, não na grade.
+                let mut faces = faces(&snapshot.members);
+                faces.retain(|face| face.identity != music::BOT);
                 let screens = faces
                     .iter()
                     .filter(|face| face.screen)
@@ -335,6 +338,18 @@ impl Peep {
                         .tooltip("Trocar link")
                         .on_click(cx.listener(|this, _, window, cx| this.new_link(window, cx))),
                 )
+            })
+            .when(!self.chat_open, |bar| {
+                let peep = cx.weak_entity();
+                bar.children(room.music.as_ref().and_then(|music| {
+                    music::pill(
+                        music,
+                        move |_, cx| {
+                            peep.update(cx, |this, cx| this.toggle_chat(cx)).ok();
+                        },
+                        cx,
+                    )
+                }))
             })
             .child(self.chat_button(cx))
             .child(self.fullscreen_button("tela-cheia", full, cx));

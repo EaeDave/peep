@@ -164,6 +164,23 @@ impl Config {
         dir.join("peep").join("config.json")
     }
 
+    /// A pasta de dados do app: o yt-dlp e o Deno do Peep Music, e as músicas antes do envio.
+    pub fn data_dir() -> PathBuf {
+        #[cfg(windows)]
+        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+        #[cfg(not(windows))]
+        let dir = std::env::var_os("XDG_DATA_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::home_dir()
+                    .unwrap_or_default()
+                    .join(".local")
+                    .join("share")
+            });
+        dir.join("peep")
+    }
+
     /// Arquivo ausente ou ilegível vira configuração vazia: o app abre em Conectar a um servidor.
     /// O arquivo de antes, de um servidor só, ganha a lista com ele.
     pub fn load(path: &Path) -> Self {
@@ -315,8 +332,8 @@ pub fn normalize_url(typed: &str) -> String {
 
 impl Config {
     /// O volume com que a voz de `name` (ou o som da tela, com `stream`) deve tocar aqui: 0 se
-    /// estiver silenciado para mim.
-    pub fn volume_of(&self, name: &str, stream: bool) -> f32 {
+    /// estiver silenciado para mim. `identity` escolhe o volume de quem nunca foi ajustado.
+    pub fn volume_of(&self, identity: &str, name: &str, stream: bool) -> f32 {
         let volumes = if stream {
             &self.stream_volumes
         } else {
@@ -330,7 +347,9 @@ impl Config {
                 .get(name)
                 .copied()
                 .filter(|volume| volume.is_finite())
-                .map_or(1., |volume| volume.clamp(0., 2.))
+                .map_or(crate::room::default_volume(identity), |volume| {
+                    volume.clamp(0., 2.)
+                })
         }
     }
 }
@@ -355,16 +374,22 @@ mod tests {
     #[test]
     fn silenced_person_plays_at_zero_and_keeps_the_chosen_volume() {
         let mut config = Config::default();
-        assert_eq!(config.volume_of("Ana", false), 1.);
+        assert_eq!(config.volume_of("", "Ana", false), 1.);
+        // O bot começa em 40% pela identidade; o nome não basta.
+        assert_eq!(
+            config.volume_of(crate::music::BOT, "Peep Music", false),
+            0.4
+        );
+        assert_eq!(config.volume_of("ana", "Peep Music", false), 1.);
         config.volumes.insert("Ana".into(), 0.4);
         config.stream_volumes.insert("Ana".into(), 1.5);
-        assert_eq!(config.volume_of("Ana", false), 0.4);
-        assert_eq!(config.volume_of("Ana", true), 1.5);
+        assert_eq!(config.volume_of("", "Ana", false), 0.4);
+        assert_eq!(config.volume_of("", "Ana", true), 1.5);
         config.volumes.insert("Léo".into(), 9.);
-        assert_eq!(config.volume_of("Léo", false), 2.);
+        assert_eq!(config.volume_of("", "Léo", false), 2.);
         config.silenced.push("Ana".into());
-        assert_eq!(config.volume_of("Ana", false), 0.);
-        assert_eq!(config.volume_of("Ana", true), 0.);
+        assert_eq!(config.volume_of("", "Ana", false), 0.);
+        assert_eq!(config.volume_of("", "Ana", true), 0.);
         assert_eq!(config.volumes["Ana"], 0.4);
     }
 

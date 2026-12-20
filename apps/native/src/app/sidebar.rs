@@ -23,8 +23,11 @@ use gpui_kit::{
     Styled as _, StyledImage as _, Task, Window, div, img, prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{Active, BAR, Face, Peep, RAIL, SIDEBAR, Section, avatar, faces, live_badge, tint};
+use super::{
+    Active, BAR, Face, Peep, RAIL, SIDEBAR, Section, avatar, faces, live_badge, people, tint,
+};
 use crate::api::{self, Room, Server};
+use crate::music;
 use crate::room::{Feed, Link};
 use crate::theme;
 use crate::update::{self, UpdateState};
@@ -403,6 +406,7 @@ impl Peep {
             .selected(open.is_some())
             .on_click(cx.listener(move |this, _, _, cx| this.enter(code.clone(), cx)));
         let private = self.private_of(&room.code).is_some();
+        let count = people(&faces);
         let icon = Icon::new(if private {
             IconName::Lock
         } else {
@@ -418,12 +422,12 @@ impl Peep {
                     h_flex()
                         .gap(px(1.))
                         .child(icon.small())
-                        .when(!faces.is_empty(), |icon| {
+                        .when(count > 0, |icon| {
                             icon.child(
                                 div()
                                     .text_size(px(11.))
                                     .font_semibold()
-                                    .child(faces.len().to_string()),
+                                    .child(count.to_string()),
                             )
                         }),
                 )
@@ -473,6 +477,13 @@ impl Peep {
     ) -> AnyElement {
         let theme = cx.theme();
         let (muted, background) = (theme.muted_foreground, theme.background);
+        // O Peep Music: robô no lugar das iniciais, e a música no lugar do nome.
+        let bot = face.identity == music::BOT;
+        let name = if bot {
+            music::bot_label(open.and_then(|open| open.music.as_ref()), cx)
+        } else {
+            face.name.clone()
+        };
         let ring = transition(
             (face.identity.clone(), "anel"),
             if face.speaking { 1. } else { 0. },
@@ -491,15 +502,18 @@ impl Peep {
                     .rounded_full()
                     .border_2()
                     .border_color(tint(theme::SPEAKING, ring))
-                    .child(avatar(&face.name, px(20.))),
+                    .child(if bot {
+                        div()
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(IconName::Bot).small().text_color(muted))
+                    } else {
+                        avatar(&face.name, px(20.))
+                    }),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_left()
-                    .child(face.name.clone()),
-            )
+            .child(div().flex_1().truncate().text_left().child(name))
             .when(face.screen, |row| {
                 row.child(live_badge(
                     SharedString::from(format!("ao-vivo-{}", face.identity)),
@@ -579,7 +593,11 @@ impl Peep {
         } else {
             &self.config.volumes
         };
-        let percent = volumes.get(face.name.as_ref()).copied().unwrap_or(1.) * 100.;
+        let percent = volumes
+            .get(face.name.as_ref())
+            .copied()
+            .unwrap_or_else(|| crate::room::default_volume(&face.identity))
+            * 100.;
         Some(
             v_flex()
                 .gap_2()

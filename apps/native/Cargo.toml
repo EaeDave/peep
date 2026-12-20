@@ -35,9 +35,13 @@ resvg = { version = "0.49", default-features = false }
 self-replace = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# O SHA-256 do yt-dlp e do Deno do Peep Music, conferido antes de rodar.
+sha2 = { version = "0.11", default-features = false }
 smallvec = "1"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
+# O Deno sai num .zip. Os mesmos recursos que o livekit já traz.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -7,6 +7,7 @@ mod net;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,15 +27,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context, Div,
-    Entity, EventEmitter, HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _,
-    InteractiveText, IntoElement, ListAlignment, ParentElement as _, PathPromptOptions, Pixels,
-    Render, RenderImage, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, StyledText, Subscription, Task, UnderlineStyle, Window, div, img,
-    prelude::FluentBuilder as _, px, relative, rgb,
+    Entity, EventEmitter, Focusable as _, HighlightStyle, Hsla, Image, ImageFormat,
+    InteractiveElement as _, InteractiveText, IntoElement, Keystroke, KeystrokeEvent,
+    ListAlignment, ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledText,
+    Subscription, Task, UnderlineStyle, Window, div, img, prelude::FluentBuilder as _, px,
+    relative, rgb,
 };
 
 use self::model::{File, Log, Message, Packet};
 use self::net::Source;
+use crate::music::{self, Music};
 use crate::theme;
 
 pub const WIDTH: Pixels = px(320.);
@@ -151,10 +154,17 @@ pub struct Chat {
     /// Um envio recusado antes de sair (tipo, tamanho); some na próxima tecla.
     notice: Option<SharedString>,
     has_text: bool,
+    /// O comando sendo digitado (`/pa`), para as dicas; `None` fora de um comando.
+    slash: Option<String>,
+    /// O Peep Music da sala; `None` quando o servidor não tem música.
+    music: Option<Entity<Music>>,
+    _music: Option<Subscription>,
     scroller: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
     _load: Task<()>,
     _subscriptions: [Subscription; 2],
+    /// As setas, o Enter e o Esc da lista do `/play`, antes da caixa de texto.
+    _keys: Subscription,
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
@@ -206,11 +216,19 @@ fn file_icon(mime: &str) -> Icon {
     })
 }
 
-fn header(author: &SharedString, at: Option<i64>, mine: bool, theme: &Theme) -> Div {
+/// `bot`: a linha é do Peep Music, que leva o robô antes do nome.
+fn header(author: &SharedString, at: Option<i64>, mine: bool, bot: bool, theme: &Theme) -> Div {
     h_flex()
         .items_baseline()
         .gap_2()
         .mb(px(3.))
+        .when(bot, |header| {
+            header.child(
+                Icon::new(IconName::Bot)
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+        })
         .child(
             div()
                 .min_w_0()
@@ -274,6 +292,15 @@ impl Chat {
             }),
             cx.subscribe_in(&composer, window, Self::on_composer),
         ];
+        let chat = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
+            let taken = chat
+                .update(cx, |chat, cx| chat.on_key(&event.keystroke, window, cx))
+                .unwrap_or(false);
+            if taken {
+                cx.stop_propagation();
+            }
+        });
         let mut this = Self {
             name: SharedString::from(&server.name),
             server: Arc::new(server),
@@ -287,10 +314,14 @@ impl Chat {
             images: HashMap::new(),
             notice: None,
             has_text: false,
+            slash: None,
+            music: None,
+            _music: None,
             scroller,
             composer,
             _load: Task::ready(()),
             _subscriptions: subscriptions,
+            _keys: keys,
         };
         // As texturas das imagens são do chat: sem isto ficariam na GPU depois da sala.
         cx.on_release(|this, cx| {
@@ -549,15 +580,99 @@ impl Chat {
         if text.is_empty() {
             return;
         }
+        if let (Some(music), Some(command)) = (self.music.clone(), music::command(&text)) {
+            // A busca fica com o texto no campo enquanto a lista está aberta.
+            let searching = matches!(&command, music::Command::Play(Some(query)) if music::video_id(query).is_none());
+            if !searching {
+                self.clear(window, cx);
+            }
+            music.update(cx, |music, cx| music.command(command, cx));
+            return;
+        }
         if text.chars().count() > model::MAX_TEXT {
             return self.refuse("Mensagem passa de 2000 caracteres".into(), cx);
         }
-        // `set_value` não avisa a mudança: o botão de enviar é apagado aqui.
+        self.clear(window, cx);
+        self.enqueue(Body::Text(text.into()), cx);
+    }
+
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // `set_value` não avisa a mudança: o botão de enviar e as dicas são apagados aqui.
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.has_text = false;
+        self.slash = None;
         self.stopped_typing(cx);
-        self.enqueue(Body::Text(text.into()), cx);
+        cx.notify();
+    }
+
+    /// O Peep Music da sala, ou `None` quando o servidor não tem música.
+    pub fn set_music(&mut self, music: Option<Entity<Music>>, cx: &mut Context<Self>) {
+        self._music = music
+            .as_ref()
+            .map(|music| cx.observe(music, |_, _, cx| cx.notify()));
+        self.music = music;
+        cx.notify();
+    }
+
+    /// Uma tecla, antes da caixa de texto: com a lista do `/play` aberta e o campo com foco, as
+    /// setas escolhem, o Enter pede e o Esc fecha. Devolve se a tecla foi usada.
+    fn on_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(music) = self.music.clone() else {
+            return false;
+        };
+        if keystroke.modifiers.modified()
+            || !music.read(cx).searching()
+            || !self.composer.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        match keystroke.key.as_str() {
+            "up" => music.update(cx, |music, cx| music.select(-1, cx)),
+            "down" => music.update(cx, |music, cx| music.select(1, cx)),
+            "enter" => {
+                if music.update(cx, |music, cx| music.choose(None, cx)) {
+                    self.clear(window, cx);
+                } else if music.read(cx).search_failed() {
+                    // Busca que falhou: o Enter vai para o campo e busca de novo.
+                    music.update(cx, |music, cx| music.close_search(cx));
+                    return false;
+                }
+            }
+            "escape" => music.update(cx, |music, cx| music.close_search(cx)),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Clicou num resultado do `/play`.
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(music) = self.music.clone()
+            && music.update(cx, |music, cx| music.choose(Some(index), cx))
+        {
+            self.clear(window, cx);
+        }
+    }
+
+    /// Clicou numa dica de comando: ela vai para o campo.
+    fn hint(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = if command == "/play" {
+            "/play ".to_string()
+        } else {
+            command.to_string()
+        };
+        self.composer.update(cx, |composer, cx| {
+            composer.set_value(text, window, cx);
+            composer.focus(window, cx);
+        });
+        self.has_text = true;
+        self.slash = None;
+        cx.notify();
     }
 
     fn send_file(&mut self, name: String, source: Source, size: u64, cx: &mut Context<Self>) {
@@ -661,7 +776,25 @@ impl Chat {
         match event {
             InputEvent::PressEnter { shift: false, .. } => self.submit(window, cx),
             InputEvent::Change => {
-                let has_text = !composer.read(cx).value().trim().is_empty();
+                let typed = composer.read(cx).value();
+                let slash = (self.music.is_some()
+                    && typed.starts_with('/')
+                    && !typed.contains(char::is_whitespace))
+                .then(|| typed.to_lowercase());
+                if slash != self.slash {
+                    self.slash = slash;
+                    cx.notify();
+                }
+                if let Some(music) = self.music.clone() {
+                    // Mudou a busca: a lista é de outra.
+                    if !music.read(cx).searching_for(&typed) {
+                        music.update(cx, |music, cx| music.close_search(cx));
+                    }
+                    if music.read(cx).has_notice() {
+                        music.update(cx, |music, cx| music.clear_notice(cx));
+                    }
+                }
+                let has_text = !typed.trim().is_empty();
                 if has_text {
                     if self
                         .typing_sent
@@ -789,7 +922,13 @@ impl Chat {
             .top(px(6.) * (1. - enter))
             .opacity(enter)
             .when(!grouped, |block| {
-                block.child(header(&message.author, Some(message.at), mine, theme))
+                block.child(header(
+                    &message.author,
+                    Some(message.at),
+                    mine,
+                    message.identity == music::BOT,
+                    theme,
+                ))
             })
             .when(!message.text.is_empty(), |block| {
                 block.child(text_block(message, theme.primary))
@@ -900,7 +1039,7 @@ impl Chat {
         };
         block
             .when(!grouped, |block| {
-                block.child(header(&self.name, None, true, theme))
+                block.child(header(&self.name, None, true, false, theme))
             })
             .child(content)
             .when_some(outgoing.error, |block, error| {
@@ -936,6 +1075,51 @@ impl Chat {
                     )
             })
             .into_any_element()
+    }
+
+    /// As dicas dos comandos do Peep Music enquanto um é digitado.
+    fn hints(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let typed = self.slash.as_deref()?;
+        let theme = cx.theme();
+        let rows: Vec<_> = music::COMMANDS
+            .iter()
+            .filter(|(command, _)| command.starts_with(typed))
+            .map(|&(command, hint)| {
+                h_flex()
+                    .id(command)
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(theme::HOVER)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.hint(command, window, cx)),
+                    )
+                    .child(div().text_size(px(13.)).font_semibold().child(command))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(hint),
+                    )
+            })
+            .collect();
+        (!rows.is_empty()).then(|| {
+            v_flex()
+                .flex_shrink_0()
+                .mx_2()
+                .mb_1()
+                .p_1()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .children(rows)
+                .into_any_element()
+        })
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
@@ -992,8 +1176,24 @@ impl Chat {
 }
 
 impl Render for Chat {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.body(cx);
+        // Rolado para cima, o cartão do Peep Music vira uma linha e continua no topo.
+        let compact = self.scroller.read(cx).is_scrolled_up();
+        let card = self
+            .music
+            .as_ref()
+            .and_then(|music| music::card(music, compact, window, cx));
+        let popup = self.music.as_ref().and_then(|music| {
+            let chat = cx.weak_entity();
+            let choose: music::Choose =
+                Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {
+                    chat.update(cx, |chat, cx| chat.choose(index, window, cx))
+                        .ok();
+                });
+            music::popup(music, choose, cx)
+        });
+        let hints = self.hints(cx);
         let theme = cx.theme();
         let status = match &self.notice {
             Some(notice) => div().text_color(rgb(theme::LIVE)).child(notice.clone()),
@@ -1024,7 +1224,10 @@ impl Render for Chat {
                     .font_semibold()
                     .child("Chat"),
             )
+            .children(card)
             .child(div().flex_1().min_h_0().child(body))
+            .children(hints)
+            .children(popup)
             .child(
                 h_flex()
                     .items_end()
