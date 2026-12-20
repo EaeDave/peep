@@ -113,11 +113,61 @@ fn limit(sample: f32) -> f32 {
     (KNEE + (1.0 - KNEE) * (over / (1.0 - KNEE)).tanh()).copysign(sample)
 }
 
+/// O nível que o Peep Music busca, em RMS: -28 dBFS. Uma voz fica perto de -24 medida em
+/// segundos (as pausas entram na conta), e música contínua no mesmo RMS soa mais alta.
+const LEVEL_TARGET: f32 = 0.04;
+/// Quanto o equilíbrio sobe uma música baixa, no máximo: 4× (+12 dB).
+const LEVEL_MAX_GAIN: f32 = 4.0;
+/// Abaixo de -50 dBFS é silêncio entre músicas ou fim de faixa: o ganho fica como estava, em vez
+/// de subir o chiado.
+const LEVEL_GATE: f32 = 0.003_16;
+/// A média de potência sobe em ~0,3 s (música mais alta baixa logo) e desce em ~3 s (trecho
+/// quieto sobe devagar, sem bombear).
+const LEVEL_ATTACK: f32 = 0.3;
+const LEVEL_WINDOW: f32 = 3.0;
+
+/// O equilíbrio de volume do Peep Music: puxa o RMS da música para [`LEVEL_TARGET`].
+struct Leveler {
+    /// Média dos quadrados, na escala de -1 a 1; zero antes do primeiro som.
+    power: f32,
+    gain: f32,
+}
+
+impl Leveler {
+    fn new() -> Self {
+        Self {
+            power: 0.0,
+            gain: 1.0,
+        }
+    }
+
+    /// Conta `seconds` de áudio com potência média `power` e devolve o ganho novo.
+    fn update(&mut self, power: f32, seconds: f32) -> f32 {
+        if power < LEVEL_GATE * LEVEL_GATE {
+            return self.gain;
+        }
+        self.power = if self.power == 0.0 {
+            power
+        } else {
+            let tau = if power > self.power {
+                LEVEL_ATTACK
+            } else {
+                LEVEL_WINDOW
+            };
+            power + (self.power - power) * (-seconds / tau).exp()
+        };
+        self.gain = (LEVEL_TARGET / self.power.sqrt()).min(LEVEL_MAX_GAIN);
+        self.gain
+    }
+}
+
 struct Voice {
     identity: String,
     /// Som de tela transmitida, que tem volume próprio.
     stream: bool,
     volume: f32,
+    /// Só no Peep Music.
+    level: Option<Leveler>,
     queue: VecDeque<i16>,
     /// Falso enquanto a fila enche até a folga, no começo e depois de secar.
     playing: bool,
@@ -137,6 +187,7 @@ pub struct Mixer {
 impl Mixer {
     pub fn add(&mut self, track: String, identity: String, stream: bool, volume: f32) {
         let voice = Voice {
+            level: (identity == super::MUSIC_IDENTITY).then(Leveler::new),
             identity,
             stream,
             volume,
@@ -184,7 +235,8 @@ impl Mixer {
         }
     }
 
-    /// Enche `out` com a soma das vozes, cada uma no seu volume.
+    /// Enche `out` com a soma das vozes, cada uma no seu volume; o Peep Music antes passa pelo
+    /// equilíbrio.
     pub fn mix(&mut self, out: &mut [i16]) {
         self.burst = out.len();
         self.sum.clear();
@@ -194,8 +246,25 @@ impl Mixer {
                 continue;
             }
             let take = out.len().min(voice.queue.len());
-            for (sum, sample) in self.sum.iter_mut().zip(voice.queue.drain(..take)) {
-                *sum += sample as f32 * voice.volume;
+            let (from, to) = match &mut voice.level {
+                Some(level) => {
+                    let from = level.gain;
+                    let power = voice
+                        .queue
+                        .range(..take)
+                        .map(|&sample| (sample as f32 / 32768.0).powi(2))
+                        .sum::<f32>()
+                        / take.max(1) as f32;
+                    let to = level.update(power, take as f32 / RATE as f32);
+                    (from * voice.volume, to * voice.volume)
+                }
+                None => (voice.volume, voice.volume),
+            };
+            // O ganho muda aos poucos dentro do bloco: um salto estalaria.
+            let step = (to - from) / take.max(1) as f32;
+            let samples = voice.queue.drain(..take).enumerate();
+            for (sum, (index, sample)) in self.sum.iter_mut().zip(samples) {
+                *sum += sample as f32 * (from + step * (index + 1) as f32);
             }
             voice.playing = take == out.len();
         }
@@ -418,6 +487,76 @@ mod tests {
         feed(&mut mixer, "voz", 1000, 3);
         feed(&mut mixer, "tela", 1000, 3);
         assert!(mixed(&mut mixer).iter().all(|&s| s == 499));
+    }
+
+    /// RMS em dBFS do que o mixer tira de uma música em seno de `amplitude` por `seconds`.
+    fn music_level(mixer: &mut Mixer, phase: &mut f32, amplitude: f32, seconds: usize) -> f32 {
+        let mut power = 0f64;
+        let frames = seconds * 100;
+        for _ in 0..frames {
+            let frame: [i16; FRAME] = std::array::from_fn(|_| {
+                *phase =
+                    (*phase + std::f32::consts::TAU * 440.0 / RATE as f32) % std::f32::consts::TAU;
+                (phase.sin() * amplitude * 32767.0) as i16
+            });
+            mixer.push("musica", &frame);
+            power = mixed(mixer)
+                .iter()
+                .map(|&s| (s as f64 / 32768.0).powi(2))
+                .sum::<f64>()
+                / FRAME as f64;
+        }
+        10.0 * power.log10() as f32
+    }
+
+    #[test]
+    fn music_is_pulled_to_the_target_level_loud_or_quiet() {
+        let mut mixer = Mixer::default();
+        mixer.add(
+            "musica".into(),
+            crate::room::MUSIC_IDENTITY.into(),
+            false,
+            1.0,
+        );
+        let target = 20.0 * LEVEL_TARGET.log10();
+        let mut phase = 0.0;
+        // Pré-carga: a voz só toca com a folga cheia.
+        feed(&mut mixer, "musica", 0, 3);
+
+        // -9 dBFS: alto, desce logo.
+        let loud = music_level(&mut mixer, &mut phase, 0.5, 5);
+        assert!((loud - target).abs() < 1.0, "alta saiu em {loud:.1} dB");
+        // -37 dBFS: sobe devagar, mas chega.
+        let soon = music_level(&mut mixer, &mut phase, 0.02, 1);
+        assert!(soon < target - 3.0, "subiu rápido demais: {soon:.1} dB");
+        let quiet = music_level(&mut mixer, &mut phase, 0.02, 30);
+        assert!((quiet - target).abs() < 1.0, "baixa saiu em {quiet:.1} dB");
+        // E a alta de novo desce em menos de um segundo.
+        let back = music_level(&mut mixer, &mut phase, 0.5, 1);
+        assert!(back < target + 3.0, "desceu devagar: {back:.1} dB");
+
+        // O volume da pessoa vale por cima do equilíbrio.
+        mixer.set_volume(crate::room::MUSIC_IDENTITY, false, 0.5);
+        let half = music_level(&mut mixer, &mut phase, 0.5, 1);
+        assert!(
+            (half - (target - 6.0)).abs() < 1.0,
+            "a 50% saiu em {half:.1} dB"
+        );
+    }
+
+    #[test]
+    fn silence_and_near_silence_never_get_more_than_the_cap() {
+        let mut level = Leveler::new();
+        for _ in 0..1000 {
+            assert_eq!(level.update(0.0, 0.01), 1.0);
+        }
+        // -45 dBFS passa do portão, mas o ganho para no teto.
+        let power = 0.0056f32.powi(2);
+        for _ in 0..1000 {
+            let gain = level.update(power, 0.01);
+            assert!(gain.is_finite() && gain <= LEVEL_MAX_GAIN);
+        }
+        assert_eq!(level.gain, LEVEL_MAX_GAIN);
     }
 
     #[test]
