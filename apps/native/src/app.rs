@@ -6,6 +6,7 @@ mod settings;
 mod share;
 mod sidebar;
 mod stage;
+mod update_ready;
 mod video;
 
 use std::collections::{HashMap, HashSet};
@@ -466,7 +467,7 @@ impl Peep {
         let config = Config::load(&path);
         platform::sounds::set_enabled(config.sounds);
         platform::set_notify(config.notifications);
-        // O painel da pessoa mostra o botão Atualizar: redesenha quando a atualização muda.
+        // O ícone do topo e as Configurações mostram a atualização: redesenha quando ela muda.
         let mut updates = crate::update::state();
         let updates = cx.spawn(async move |this, cx| {
             while updates.changed().await.is_ok() && this.update(cx, |_, cx| cx.notify()).is_ok() {}
@@ -508,6 +509,7 @@ impl Peep {
         if this.config.ready() {
             this.poll(cx);
             window.focus(&this.focus, cx);
+            this.rejoin(window, cx);
         } else {
             this.open_connect(window, cx);
         }
@@ -905,14 +907,9 @@ impl Peep {
         listed.map_or(code, |room| room.label()).to_string().into()
     }
 
-    /// Se dá para entrar na sala `code`: não é a aberta, e nenhuma atualização está em curso (ela
-    /// reabre o app quando termina, e derrubaria a sala).
+    /// Se dá para entrar na sala `code`: não é a aberta.
     fn can_enter(&self, code: &str) -> bool {
-        let updating = matches!(
-            crate::update::current(),
-            crate::update::UpdateState::Downloading | crate::update::UpdateState::Ready
-        );
-        !updating && self.room.as_ref().is_none_or(|room| room.code != code)
+        self.room.as_ref().is_none_or(|room| room.code != code)
     }
 
     /// Entra na sala `code`, saindo da que estiver aberta.
