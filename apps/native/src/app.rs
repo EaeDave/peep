@@ -148,6 +148,8 @@ fn tint(color: u32, alpha: f32) -> Rgba {
 struct Face {
     identity: SharedString,
     name: SharedString,
+    /// Vazio sem emoji.
+    emoji: SharedString,
     me: bool,
     mic: bool,
     /// Desligou o som: não ouve a sala.
@@ -187,6 +189,7 @@ impl From<&Person> for Face {
         Self {
             identity: SharedString::from(&person.identity),
             name: SharedString::from(&person.name),
+            emoji: SharedString::from(&person.emoji),
             me: false,
             mic: person.mic,
             deafened: person.deafened,
@@ -203,6 +206,7 @@ impl From<&Member> for Face {
         Self {
             identity: SharedString::from(&member.identity),
             name: SharedString::from(&member.name),
+            emoji: SharedString::from(&member.emoji),
             me: member.me,
             mic: member.mic,
             deafened: member.deafened,
@@ -485,6 +489,8 @@ impl Peep {
         };
         if this.config.ready() {
             this.poll(cx);
+        }
+        if this.config.ready() && !this.config.name.is_empty() {
             window.focus(&this.focus, cx);
         } else {
             this.open_connect(window, cx);
@@ -644,24 +650,26 @@ impl Peep {
         }));
     }
 
+    /// Conectar a um servidor; com servidor salvo e sem nome, só o perfil.
     fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let config = self.config.clone();
-        self.open_form(config, None, None, window, cx);
+        let needs_server = !config.ready() || !config.name.is_empty();
+        self.open_form(config, needs_server, None, window, cx);
     }
 
-    /// Conectar a um servidor, ou só o nome para entrar pelo link (`only_name` é o título).
-    /// `shown` é o que o formulário mostra preenchido.
+    /// O perfil (sem nome salvo) e, com `needs_server`, o servidor. `shown` é o que o
+    /// formulário mostra preenchido.
     fn open_form(
         &mut self,
         shown: Config,
-        only_name: Option<String>,
+        needs_server: bool,
         notice: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Sem servidor salvo não há para onde voltar.
-        let back = only_name.is_some() || self.config.ready();
-        let connect = cx.new(|cx| Connect::new(&shown, only_name, notice, back, window, cx));
+        // Sem servidor ou sem nome não há para onde voltar, a não ser que um link tenha aberto.
+        let back = self.pending.is_some() || self.config.ready() && !self.config.name.is_empty();
+        let connect = cx.new(|cx| Connect::new(&shown, needs_server, notice, back, window, cx));
         self._connect_events = Some(cx.subscribe_in(
             &connect,
             window,
@@ -684,8 +692,9 @@ impl Peep {
                             this.follow_link(link, window, cx);
                         }
                     }
-                    ConnectEvent::Named(name) => {
+                    ConnectEvent::Named { name, emoji } => {
                         this.config.name = name.clone();
+                        this.config.emoji = emoji.clone();
                         this.save_soon(cx);
                         if let Some(link) = this.pending.take() {
                             this.follow_link(link, window, cx);
@@ -693,7 +702,7 @@ impl Peep {
                     }
                     ConnectEvent::Cancelled => {
                         this.pending = None;
-                        if !this.config.ready() {
+                        if !this.config.ready() || this.config.name.is_empty() {
                             return this.open_connect(window, cx);
                         }
                     }
@@ -724,12 +733,12 @@ impl Peep {
             shown.api_url = api;
             shown.invite_secret = String::new();
             self.pending = Some(link);
-            return self.open_form(shown, None, Some(notice), window, cx);
+            return self.open_form(shown, true, Some(notice), window, cx);
         }
         if self.config.name.is_empty() {
             self.pending = Some(link);
             let config = self.config.clone();
-            return self.open_form(config, Some("Entrar na sala".into()), None, window, cx);
+            return self.open_form(config, false, None, window, cx);
         }
         self.join_link(link, api, window, cx);
     }
@@ -874,13 +883,33 @@ impl Peep {
         cx.notify();
     }
 
-    /// O nome da sala `code` na lista; sem nome (temporária ou fora da lista), o código.
+    /// O nome da sala `code` na tela: a fixa pelo nome; a temporária pelo de quem está nela (a
+    /// aberta como o motor vê, que sabe antes da lista); a privada e a fora da lista, o código.
     fn label_of(&self, code: &str) -> SharedString {
+        if self.private_of(code).is_some() {
+            return code.to_owned().into();
+        }
         let listed = match &self.server {
             Some(Ok(server)) => server.rooms.iter().find(|room| room.code == code),
             _ => None,
         };
-        listed.map_or(code, |room| room.label()).to_string().into()
+        if let Some(room) = listed.filter(|room| !room.name.is_empty()) {
+            return room.name.clone().into();
+        }
+        let live = self
+            .room
+            .as_ref()
+            .filter(|room| room.code == code)
+            .and_then(|room| room.snapshot.as_ref())
+            .filter(|snapshot| snapshot.link != Link::Connecting);
+        if let Some(snapshot) = live {
+            let people = snapshot.members.iter();
+            return api::people_label(people.map(|m| (m.identity.as_str(), m.name.as_str())))
+                .into();
+        }
+        listed
+            .map_or_else(|| code.to_owned(), |room| room.label())
+            .into()
     }
 
     /// Se dá para entrar na sala `code`: não é a aberta, e nenhuma atualização está em curso (ela
@@ -1188,6 +1217,7 @@ impl Peep {
             camera: self.config.camera.clone(),
             volumes: self.saved_volumes(false),
             stream_volumes: self.saved_volumes(true),
+            emoji: self.config.emoji.clone(),
         }
     }
 
@@ -1344,6 +1374,9 @@ impl Peep {
             }));
         }
         room.snapshot = Some(snapshot.clone());
+        // A temporária leva o nome de quem está nela: muda a cada entrada e saída.
+        let code = room.code.clone();
+        let label = self.label_of(&code);
         // O chat precisa de uma janela: com ela fechada na bandeja, nasce quando ela voltar.
         if self.room.as_ref().is_some_and(|room| room.chat.is_none())
             && let Some(chat) = cx
@@ -1355,6 +1388,7 @@ impl Peep {
         let Some(room) = &mut self.room else {
             return;
         };
+        room.label = label;
         if let Some((_, why)) = snapshot
             .media_error
             .clone()
@@ -2014,6 +2048,7 @@ mod tests {
             screen_size: None,
             watching: None,
             deafened: false,
+            emoji: String::new(),
         };
         Snapshot {
             link,

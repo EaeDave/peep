@@ -29,6 +29,10 @@ pub const BLACK: u32 = 0x000000;
 pub const SURFACE: u32 = 0x2F3239;
 /// Rótulos de seção e dados secundários.
 pub const MUTED: u32 = 0x979CA6;
+/// A cor de cada pessoa vem daqui, pelo nome: [`person_color`].
+pub const PERSON_COLORS: [u32; 8] = [
+    0xE8775A, 0x4F9DF0, 0xE5A23A, 0xC76BD9, 0x3FB68B, 0x5CC1C9, 0xD9607A, 0x8C7CF0,
+];
 
 /// Só para números que mudam no lugar: tempo da música, ping, horários do chat.
 pub const MONO_FONT: &str = "Geist Mono";
@@ -45,6 +49,8 @@ pub const TEXT_BADGE: Pixels = px(10.);
 pub const TEXT_STRONG: Pixels = px(15.);
 /// Títulos de topo, em 700.
 pub const TEXT_TITLE: Pixels = px(17.);
+/// O título da primeira abertura, em 700.
+pub const TEXT_HERO: Pixels = px(22.);
 
 // A escala única de alturas de linhas, botões e campos.
 pub const HEIGHT_SM: Pixels = px(24.);
@@ -76,6 +82,8 @@ pub const RADIUS_TILE: Pixels = px(14.);
 pub const AVATAR_ROW: Pixels = px(22.);
 pub const AVATAR_USER: Pixels = px(32.);
 pub const AVATAR_CARD: Pixels = px(40.);
+/// A prévia da primeira abertura e do perfil.
+pub const AVATAR_HERO: Pixels = px(72.);
 
 // Movimento: quatro velocidades e uma curva (ease-out, a de `Transition::new`).
 /// Hover, pressionar, o anel de quem fala acender.
@@ -110,19 +118,42 @@ pub fn section_label(text: &str) -> Div {
         .child(SharedString::from(text.to_uppercase()))
 }
 
-/// A pessoa como todas as telas mostram: as iniciais num círculo.
-pub fn avatar(name: &str, size: Pixels) -> Div {
-    div()
+/// A pessoa como todas as telas mostram: um círculo na cor dela com o emoji, ou as iniciais
+/// quando ela não escolheu um (`emoji` vazio).
+pub fn avatar(name: &str, emoji: &str, size: Pixels) -> Div {
+    let circle = div()
         .size(size)
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(rgb(HOVER))
+        .bg(rgb(person_color(name)));
+    if !emoji.is_empty() {
+        return circle
+            .text_size(size * 0.52)
+            .child(SharedString::from(emoji.to_owned()));
+    }
+    circle
         .text_size(size * 0.36)
+        .text_color(rgb(WHITE))
         .font_weight(FontWeight::BOLD)
         .child(initials(name))
+}
+
+const WHITE: u32 = 0xFFFFFF;
+
+/// A cor da pessoa: o mesmo nome dá a mesma cor em todo app, sem nada guardado no servidor.
+/// FNV-1a de 32 bits do nome em minúsculas.
+pub fn person_color(name: &str) -> u32 {
+    let hash = name
+        .trim()
+        .to_lowercase()
+        .bytes()
+        .fold(0x811C_9DC5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+    PERSON_COLORS[hash as usize % PERSON_COLORS.len()]
 }
 
 fn initials(name: &str) -> String {
@@ -211,5 +242,23 @@ mod tests {
         assert_eq!(initials(" léo"), "LÉ");
         assert_eq!(initials("a"), "A");
         assert_eq!(initials(""), "");
+    }
+
+    #[test]
+    fn a_name_keeps_its_color_whatever_the_case() {
+        // FNV-1a de "bia" é 0x55CA_D0DF: % 8 = 7. Outro hash trocaria a cor de todo mundo.
+        assert_eq!(person_color("bia"), PERSON_COLORS[7]);
+        assert_eq!(person_color("Bia"), person_color("bia"));
+        assert_eq!(person_color(" BIA "), person_color("bia"));
+    }
+
+    #[test]
+    fn names_spread_evenly_over_the_colors() {
+        let mut count = [0; PERSON_COLORS.len()];
+        for n in 0..800 {
+            let color = person_color(&format!("pessoa {n}"));
+            count[PERSON_COLORS.iter().position(|&c| c == color).unwrap()] += 1;
+        }
+        assert!(count.iter().all(|&c| (80..=120).contains(&c)), "{count:?}");
     }
 }

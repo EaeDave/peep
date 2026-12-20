@@ -341,7 +341,7 @@ impl Peep {
                     .border_color(line)
                     .child(
                         if rail {
-                            server.child(avatar(&name, theme::AVATAR_USER))
+                            server.child(avatar(&name, "", theme::AVATAR_USER))
                         } else {
                             server.px_4().dropdown_caret(true).child(
                                 div()
@@ -401,6 +401,12 @@ impl Peep {
             .selected(open.is_some())
             .on_click(cx.listener(move |this, _, _, cx| this.enter(code.clone(), cx)));
         let private = self.private_of(&room.code).is_some();
+        // A aberta já tem o nome do jeito que o motor vê; a privada só aparece pelo código.
+        let label: SharedString = match open {
+            Some(open) => open.label.clone(),
+            None if private => room.code.clone().into(),
+            None => room.label().into(),
+        };
         let count = people(&faces);
         let icon = Icon::new(if private {
             IconName::Lock
@@ -411,7 +417,7 @@ impl Peep {
         if rail {
             return enter
                 .size(theme::HEIGHT_LG)
-                .tooltip(SharedString::from(room.label()))
+                .tooltip(label.clone())
                 // A contagem ao lado do ícone: com dois dígitos, sobreposta, ela era cortada.
                 .child(
                     h_flex()
@@ -437,7 +443,7 @@ impl Peep {
             .when(faces.is_empty() && open.is_none(), |label| {
                 label.text_color(muted)
             })
-            .child(SharedString::from(room.label()));
+            .child(label);
         let mut people = Vec::new();
         for face in &faces {
             people.push(self.person(face, open, window, cx));
@@ -503,7 +509,7 @@ impl Peep {
                             .justify_center()
                             .child(Icon::new(IconName::Bot).small().text_color(muted))
                     } else {
-                        avatar(&face.name, theme::AVATAR_ROW)
+                        avatar(&face.name, &face.emoji, theme::AVATAR_ROW)
                     }),
             )
             .child(div().flex_1().truncate().text_left().child(name))
@@ -784,7 +790,7 @@ impl Peep {
                 button.label("Atualizar")
             }
         });
-        let me = avatar(&self.config.name, theme::AVATAR_USER);
+        let me = avatar(&self.config.name, &self.config.emoji, theme::AVATAR_USER);
         let panel = div().flex().flex_shrink_0().border_t_1().border_color(line);
         if rail {
             return panel

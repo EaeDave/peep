@@ -18,6 +18,9 @@ pub struct Person {
     /// Desligou o som (o atributo `ensurdecido` da sala).
     #[serde(default)]
     pub deafened: bool,
+    /// O emoji que a pessoa escolheu (o atributo `emoji`); vazio sem emoji.
+    #[serde(default)]
+    pub emoji: String,
     /// Quando chegou a última miniatura da tela dela; `None` sem miniatura.
     #[serde(default)]
     pub preview: Option<String>,
@@ -33,13 +36,33 @@ pub struct Room {
 }
 
 impl Room {
-    /// Sala temporária não tem nome: mostra o código.
-    pub fn label(&self) -> &str {
-        if self.name.is_empty() {
-            &self.code
-        } else {
-            &self.name
+    /// O nome dado (sala fixa) ou, na temporária, o de quem está nela. A privada não vem na lista.
+    pub fn label(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
         }
+        people_label(
+            self.people
+                .iter()
+                .map(|person| (person.identity.as_str(), person.name.as_str())),
+        )
+    }
+}
+
+/// O nome da sala temporária pelas pessoas nela, `(identidade, nome)` por ordem de entrada: o
+/// código não diz nada a ninguém. O Peep Music não conta.
+pub fn people_label<'a>(people: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let names: Vec<&str> = people
+        .into_iter()
+        .filter(|(identity, _)| *identity != crate::room::MUSIC_IDENTITY)
+        .map(|(_, name)| name)
+        .collect();
+    match names.as_slice() {
+        [] => "Sala vazia".to_owned(),
+        [one] => (*one).to_owned(),
+        [a, b] => format!("{a} e {b}"),
+        [a, b, c] => format!("{a}, {b} e {c}"),
+        [a, b, rest @ ..] => format!("{a}, {b} e mais {}", rest.len()),
     }
 }
 
@@ -329,6 +352,56 @@ mod tests {
 
     use super::*;
 
+    fn named(names: &[&'static str]) -> String {
+        people_label(names.iter().map(|name| (*name, *name)))
+    }
+
+    #[test]
+    fn a_temporary_room_is_named_by_its_people() {
+        assert_eq!(named(&[]), "Sala vazia");
+        assert_eq!(named(&["Charlie"]), "Charlie");
+        assert_eq!(named(&["Bia", "Léo"]), "Bia e Léo");
+        assert_eq!(named(&["Bia", "Léo", "Caio"]), "Bia, Léo e Caio");
+        assert_eq!(named(&["Bia", "Léo", "Caio", "Ana"]), "Bia, Léo e mais 2");
+        assert_eq!(
+            named(&["Bia", "Léo", "Caio", "Ana", "Davi"]),
+            "Bia, Léo e mais 3"
+        );
+    }
+
+    #[test]
+    fn peep_music_never_names_a_room() {
+        let music = (crate::room::MUSIC_IDENTITY, "Peep Music");
+        assert_eq!(people_label([music]), "Sala vazia");
+        assert_eq!(
+            people_label([("b", "Bia"), music, ("l", "Léo")]),
+            "Bia e Léo"
+        );
+    }
+
+    #[test]
+    fn a_fixed_room_keeps_its_name() {
+        let person = |name: &str| Person {
+            identity: name.to_lowercase(),
+            name: name.into(),
+            mic: false,
+            camera: false,
+            screen: false,
+            deafened: false,
+            emoji: String::new(),
+            preview: None,
+        };
+        let mut room = Room {
+            code: "ABC-DEF".into(),
+            name: "Jogatina".into(),
+            fixed: true,
+            people: vec![person("Bia")],
+        };
+        assert_eq!(room.label(), "Jogatina");
+        room.name.clear();
+        assert_eq!(room.label(), "Bia");
+    }
+
     #[test]
     fn event_lines_split_across_chunks() {
         let mut lines = Lines::default();
@@ -379,7 +452,7 @@ mod tests {
 
     #[test]
     fn lists_rooms_with_the_key_in_the_header() {
-        let body = r#"{"name":"Galera","rooms":[{"code":"ABC-DEF","name":"Jogatina","fixed":true,"people":[{"identity":"1","name":"Dudu","mic":true,"camera":false,"screen":true}]},{"code":"KJ7-29F","name":"","fixed":false,"people":[]}]}"#;
+        let body = r#"{"name":"Galera","rooms":[{"code":"ABC-DEF","name":"Jogatina","fixed":true,"people":[{"identity":"1","name":"Dudu","mic":true,"camera":false,"screen":true,"emoji":"🦊"}]},{"code":"KJ7-29F","name":"","fixed":false,"people":[]}]}"#;
         let (result, received) = get(&format!(
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
@@ -394,7 +467,9 @@ mod tests {
         assert_eq!(server.name, "Galera");
         assert_eq!(server.rooms[0].label(), "Jogatina");
         assert!(server.rooms[0].people[0].screen);
-        assert_eq!(server.rooms[1].label(), "KJ7-29F");
+        assert_eq!(server.rooms[0].people[0].emoji, "🦊");
+        // A temporária sem ninguém não mostra o código.
+        assert_eq!(server.rooms[1].label(), "Sala vazia");
     }
 
     #[test]

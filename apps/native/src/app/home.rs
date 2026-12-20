@@ -46,7 +46,7 @@ impl Peep {
                         .gap_3()
                         .rounded(radius)
                         .bg(rgb(theme::SURFACE))
-                        .child(avatar(&person.name, theme::AVATAR_CARD))
+                        .child(avatar(&person.name, &person.emoji, theme::AVATAR_CARD))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -185,6 +185,7 @@ mod tests {
             camera: false,
             screen,
             deafened: false,
+            emoji: String::new(),
             preview: None,
         }
     }
@@ -209,7 +210,11 @@ mod tests {
         let found: Vec<_> = live(&server)
             .map(|(room, p)| (room.label(), p.name.as_str()))
             .collect();
-        assert_eq!(found, [("Jogatina", "Dudu"), ("ABC-DEF", "Ana")]);
+        // A temporária leva o nome de quem está nela.
+        assert_eq!(
+            found,
+            [("Jogatina".to_owned(), "Dudu"), ("Ana".to_owned(), "Ana")]
+        );
         assert_eq!(people_count(1), "1 pessoa");
         assert_eq!(people_count(5), "5 pessoas");
     }

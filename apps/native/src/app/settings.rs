@@ -25,12 +25,14 @@ use super::{CloseSettings, Peep, SETTINGS_CONTEXT};
 use crate::api;
 use crate::config::{Noise, normalize_url, sends_key_in_clear};
 use crate::platform::{self, autostart};
+use crate::profile::{ProfileEvent, ProfileForm};
 use crate::room::{self, CameraPreview, Feed, MicTest};
 use crate::theme;
 use crate::update::{self, UpdateState};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Section {
+    Profile,
     Voice,
     Notifications,
     Servers,
@@ -39,7 +41,8 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
+        Self::Profile,
         Self::Voice,
         Self::Notifications,
         Self::Servers,
@@ -49,6 +52,7 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
+            Self::Profile => "Perfil",
             Self::Voice => "Voz e vídeo",
             Self::Notifications => "Notificações",
             Self::Servers => "Servidores",
@@ -152,6 +156,7 @@ pub struct Settings {
     held: Option<Instant>,
     /// A câmera da sala estava ligada no último passo.
     room_camera: bool,
+    profile: Entity<ProfileForm>,
     address: Entity<InputState>,
     key: Entity<InputState>,
     error: Option<&'static str>,
@@ -183,6 +188,8 @@ impl Peep {
         let output = select(false, &self.config.output, window, cx);
         let (list, row) = cameras(&self.config.camera);
         let camera = cx.new(|cx| SelectState::new(list, row, window, cx));
+        let (name, emoji) = (&self.config.name, &self.config.emoji);
+        let profile = cx.new(|cx| ProfileForm::new(name, emoji, window, cx));
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("peep.exemplo.com"));
         let key = cx.new(|cx| {
             InputState::new(window, cx)
@@ -242,6 +249,11 @@ impl Peep {
             ),
             cx.subscribe_in(&address, window, on_enter),
             cx.subscribe_in(&key, window, on_enter),
+            cx.subscribe(&profile, |this, profile, event: &ProfileEvent, cx| {
+                if matches!(event, ProfileEvent::Changed) {
+                    this.set_profile(&profile, cx);
+                }
+            }),
         ];
         let tick = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -269,6 +281,7 @@ impl Peep {
             preview: None,
             held: None,
             room_camera: false,
+            profile,
             address,
             key,
             error: None,
@@ -383,6 +396,23 @@ impl Peep {
         cx.notify();
     }
 
+    /// Vale na hora no perfil, no emoji da sala aberta e na próxima lista; o nome na sala, na
+    /// próxima entrada (é ele que a room-api põe no passe). Sem nome fica o anterior.
+    fn set_profile(&mut self, profile: &Entity<ProfileForm>, cx: &mut Context<Self>) {
+        let profile = profile.read(cx);
+        let name = profile.name(cx);
+        if name.is_empty() {
+            return;
+        }
+        self.config.name = name;
+        self.config.emoji = profile.emoji().to_owned();
+        if let Some(session) = self.session() {
+            session.set_emoji(&self.config.emoji);
+        }
+        self.save_soon(cx);
+        cx.notify();
+    }
+
     fn set_sounds(&mut self, on: bool, cx: &mut Context<Self>) {
         self.config.sounds = on;
         platform::sounds::set_enabled(on);
@@ -471,6 +501,7 @@ impl Peep {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let body = match settings.section {
+            Section::Profile => v_flex().w(px(420.)).child(settings.profile.clone()),
             Section::Voice => self.voice(settings, cx),
             Section::Notifications => self.notifications(cx),
             Section::Servers => self.servers(settings, cx),

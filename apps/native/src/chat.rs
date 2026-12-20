@@ -215,7 +215,7 @@ fn file_icon(mime: &str) -> Icon {
 }
 
 /// `bot`: a linha é do Peep Music, que leva o robô antes do nome.
-fn header(author: &SharedString, at: Option<i64>, mine: bool, bot: bool, theme: &Theme) -> Div {
+fn header(author: &SharedString, at: Option<i64>, bot: bool, theme: &Theme) -> Div {
     h_flex()
         .items_baseline()
         .gap_2()
@@ -233,7 +233,12 @@ fn header(author: &SharedString, at: Option<i64>, mine: bool, bot: bool, theme: 
                 .truncate()
                 .text_size(theme::TEXT_SECONDARY)
                 .font_bold()
-                .when(mine, |name| name.text_color(theme.primary))
+                // O Peep Music na cor de ação, como na lateral; as pessoas na cor delas.
+                .text_color(if bot {
+                    theme.primary
+                } else {
+                    rgb(theme::person_color(author)).into()
+                })
                 .child(author.clone()),
         )
         .when_some(at, |header, at| {
@@ -916,7 +921,6 @@ impl Chat {
                 None => block.into_any_element(),
             };
         };
-        let mine = message.identity == self.server.identity;
         block
             .relative()
             .top(px(6.) * (1. - enter))
@@ -925,7 +929,6 @@ impl Chat {
                 block.child(header(
                     &message.author,
                     Some(message.at),
-                    mine,
                     message.identity == music::BOT,
                     theme,
                 ))
@@ -1039,7 +1042,7 @@ impl Chat {
         };
         block
             .when(!grouped, |block| {
-                block.child(header(&self.name, None, true, false, theme))
+                block.child(header(&self.name, None, false, theme))
             })
             .child(content)
             .when_some(outgoing.error, |block, error| {

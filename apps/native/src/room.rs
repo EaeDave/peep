@@ -76,6 +76,21 @@ pub struct Join {
 const WATCHING: &str = "assistindo";
 /// O atributo em que cada um diz que desligou o som ("1"): todos veem o fone cortado.
 const DEAFENED: &str = "ensurdecido";
+/// O atributo com o emoji que a pessoa escolheu: todo app desenha no avatar dela. A room-api lê
+/// o mesmo nome para as listas de salas.
+const EMOJI: &str = "emoji";
+/// Cabe nas sequências mais longas de emoji (famílias, bandeiras); mais que isso não é um.
+const EMOJI_MAX_CHARS: usize = 16;
+
+/// O emoji como o atributo traz, ou vazio quando não cabe num avatar: cada participante escreve
+/// os próprios atributos. A room-api usa a mesma regra.
+fn clean_emoji(raw: &str) -> String {
+    let emoji = raw.trim();
+    if emoji.chars().count() > EMOJI_MAX_CHARS {
+        return String::new();
+    }
+    emoji.to_owned()
+}
 
 /// A identidade do Peep Music. Aqui, e não em `music`: o peep-eco usa este arquivo sem ele.
 pub const MUSIC_IDENTITY: &str = "peep-music";
@@ -105,6 +120,8 @@ pub struct Options {
     pub volumes: HashMap<String, f32>,
     /// O mesmo para o som da tela que cada um transmite.
     pub stream_volumes: HashMap<String, f32>,
+    /// O emoji que mostro aos outros; vazio sem emoji.
+    pub emoji: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +156,8 @@ pub struct Member {
     pub watching: Option<String>,
     /// Desligou o som: não ouve a sala.
     pub deafened: bool,
+    /// O emoji que a pessoa escolheu; vazio sem emoji.
+    pub emoji: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -209,6 +228,17 @@ enum Command {
     Mic(Option<String>),
     Output(Option<String>),
     Denoise(bool),
+    Emoji(String),
+}
+
+/// O que digo à sala nos atributos.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Told {
+    /// De quem é a tela no palco (`assistindo`).
+    watching: String,
+    /// Desliguei o som (`ensurdecido`).
+    deafened: bool,
+    emoji: String,
 }
 
 /// De onde a saída de som puxa a mistura: enche o bloco (múltiplo de 10 ms, mono, 48 kHz) que
@@ -330,6 +360,11 @@ impl Session {
 
     pub fn set_deafened(&self, deafened: bool) {
         self.commands.send(Command::Deafened(deafened)).ok();
+    }
+
+    /// Troca o emoji que os outros veem (vazio tira).
+    pub fn set_emoji(&self, emoji: &str) {
+        self.commands.send(Command::Emoji(emoji.to_owned())).ok();
     }
 
     /// Troca o microfone (`None` é o padrão) sem sair da sala. Com o tom de teste não faz nada.
@@ -542,9 +577,8 @@ struct Engine {
     mirror: Shown,
     /// Para onde vai a miniatura da tela (da `Join`).
     still: Option<Still>,
-    /// O que digo à sala nos atributos: de quem é a tela no palco (`assistindo`) e se desliguei
-    /// o som (`ensurdecido`).
-    told: watch::Sender<(String, bool)>,
+    /// O que digo à sala nos atributos.
+    told: watch::Sender<Told>,
     mic: MicSource,
     output: Option<String>,
     play: Play,
@@ -589,7 +623,12 @@ impl Engine {
             preview: Preview::default(),
             mirror: Shown::default(),
             still: None,
-            told: watch::channel((String::new(), options.deafened)).0,
+            told: watch::channel(Told {
+                watching: String::new(),
+                deafened: options.deafened,
+                emoji: options.emoji,
+            })
+            .0,
             mic: options.mic,
             output: options.output,
             camera: options.camera,
@@ -688,12 +727,20 @@ impl Engine {
             Command::Deafened(deafened) => {
                 self.audio.mixer.lock().unwrap().set_deafened(deafened);
                 self.told.send_if_modified(|told| {
-                    let changed = told.1 != deafened;
-                    told.1 = deafened;
+                    let changed = told.deafened != deafened;
+                    told.deafened = deafened;
                     changed
                 });
                 self.state
                     .send_modify(|snapshot| snapshot.deafened = deafened);
+            }
+            Command::Emoji(emoji) => {
+                self.told.send_if_modified(|told| {
+                    let changed = told.emoji != emoji;
+                    told.emoji = emoji;
+                    changed
+                });
+                return;
             }
             Command::Volume(identity, volume) => {
                 self.audio
@@ -888,23 +935,28 @@ impl Engine {
         let mut voices = HashMap::new();
         // Os envios de dados em andamento: soltos aqui, os que faltam são cancelados.
         let mut sending = JoinSet::new();
-        // Diz à sala de quem é a tela que assisto e se desliguei o som, um pedido por vez e
-        // sempre o mais novo.
+        // Diz à sala de quem é a tela que assisto, se desliguei o som e o meu emoji, um pedido
+        // por vez e sempre o mais novo.
         let mut told = self.told.subscribe();
-        if *told.borrow() != (String::new(), false) {
+        if *told.borrow() != Told::default() {
             told.mark_changed();
         }
         let mut background = JoinSet::new();
         let me = room.local_participant();
         background.spawn(async move {
             while told.changed().await.is_ok() {
-                let (identity, deafened) = told.borrow_and_update().clone();
+                let Told {
+                    watching,
+                    deafened,
+                    emoji,
+                } = told.borrow_and_update().clone();
                 let attributes = HashMap::from([
-                    (WATCHING.to_owned(), identity),
+                    (WATCHING.to_owned(), watching),
                     (
                         DEAFENED.to_owned(),
                         if deafened { "1" } else { "" }.to_owned(),
                     ),
+                    (EMOJI.to_owned(), emoji),
                 ]);
                 if let Err(error) = me.set_attributes(attributes).await {
                     log::warn!("atributos da sala: {error}");
@@ -942,7 +994,7 @@ impl Engine {
                         self.state
                             .send_modify(|snapshot| snapshot.link = Link::Connected);
                         // Uma reconexão completa entra como sessão nova, sem os atributos: manda
-                        // de novo o que assisto e se desliguei o som.
+                        // todos de novo.
                         self.told.send_modify(|_| ());
                     }
                     Some(RoomEvent::TrackPublished { .. }) => self.reconcile(room),
@@ -1079,8 +1131,8 @@ impl Engine {
             .find(|(identity, feed)| *feed == Feed::Screen && *identity != me)
             .map_or_else(String::new, |(identity, _)| identity.clone());
         self.told.send_if_modified(|told| {
-            let changed = told.0 != watched;
-            told.0 = watched;
+            let changed = told.watching != watched;
+            told.watching = watched;
             changed
         });
         for participant in room.remote_participants().into_values() {
@@ -1207,6 +1259,9 @@ fn member(participant: &Participant, me: bool, voice: (f32, bool), volumes: (f32
             .remove(WATCHING)
             .filter(|identity| !identity.is_empty()),
         deafened: attributes.get(DEAFENED).is_some_and(|value| value == "1"),
+        emoji: attributes
+            .get(EMOJI)
+            .map_or_else(String::new, |emoji| clean_emoji(emoji)),
         speaking: voice.1,
         // Em centésimos: diferença menor que isso não vale redesenhar.
         level: (voice.0 * 100.0).round() / 100.0,
@@ -1269,7 +1324,15 @@ mod tests {
             screen_size: None,
             watching: None,
             deafened: false,
+            emoji: String::new(),
         }
+    }
+
+    #[test]
+    fn an_emoji_attribute_too_long_to_be_one_is_dropped() {
+        assert_eq!(clean_emoji("🦊"), "🦊");
+        assert_eq!(clean_emoji("👨‍👩‍👧‍👦"), "👨‍👩‍👧‍👦");
+        assert_eq!(clean_emoji(&"x".repeat(17)), "");
     }
 
     #[test]

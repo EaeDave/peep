@@ -10,6 +10,7 @@ mod connect;
 mod link;
 mod music;
 mod platform;
+mod profile;
 mod room;
 mod theme;
 mod update;
