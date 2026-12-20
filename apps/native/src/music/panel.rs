@@ -667,14 +667,14 @@ impl Music {
                 .w(width)
                 .h(height)
                 .flex_shrink_0()
-                .rounded(px(4.))
+                .rounded(theme::RADIUS)
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             _ => div()
                 .w(width)
                 .h(height)
                 .flex_shrink_0()
-                .rounded(px(4.))
+                .rounded(theme::RADIUS)
                 .bg(rgb(theme::HOVER))
                 .into_any_element(),
         }
@@ -821,7 +821,7 @@ pub fn card(
         .mt_2()
         .p_2()
         .gap_2()
-        .rounded(px(10.))
+        .rounded(theme::RADIUS_PANEL)
         .border_1()
         .border_color(theme.primary)
         .bg(theme.background);
@@ -830,7 +830,7 @@ pub fn card(
     let fold = |collapsed: bool| {
         Button::new("musica-recolher")
             .ghost()
-            .xsmall()
+            .small()
             .icon(Icon::new(if collapsed {
                 IconName::ChevronDown
             } else {
@@ -860,22 +860,18 @@ pub fn card(
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(13.))
+                                        .text_size(theme::TEXT_SECONDARY)
                                         .font_semibold()
                                         .child(title),
                                 )
                                 .child(
-                                    div()
-                                        .h(px(3.))
-                                        .rounded(px(1.5))
-                                        .bg(rgb(theme::HOVER))
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .w(relative(done))
-                                                .rounded(px(1.5))
-                                                .bg(theme.primary),
-                                        ),
+                                    div().h(px(3.)).rounded_full().bg(rgb(theme::HOVER)).child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(done))
+                                            .rounded_full()
+                                            .bg(theme.primary),
+                                    ),
                                 ),
                         )
                         .child(toggle)
@@ -904,7 +900,7 @@ pub fn card(
             .child(
                 h_flex()
                     .gap_2()
-                    .text_size(px(12.))
+                    .text_size(theme::TEXT_SMALL)
                     .text_color(muted)
                     .child(robot())
                     .child(div().flex_1().child(MUSIC_NAME))
@@ -922,21 +918,21 @@ pub fn card(
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.))
-                                    .font_semibold()
+                                    .text_size(theme::TEXT_STRONG)
+                                    .font_bold()
                                     .child(title),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_size(theme::TEXT_SECONDARY)
                                     .text_color(muted)
                                     .child(SharedString::from(playing.channel.clone())),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.))
+                                    .text_size(theme::TEXT_SMALL)
                                     .text_color(muted)
                                     .child(format!("pedida por {}", playing.requested_by)),
                             ),
@@ -945,7 +941,8 @@ pub fn card(
             .child(
                 h_flex()
                     .gap_2()
-                    .text_size(px(11.))
+                    .font_family(theme::MONO_FONT)
+                    .text_size(theme::TEXT_LABEL)
                     .text_color(muted)
                     .child(clock(position))
                     .child(div().flex_1().child(Slider::new(&music.timeline)))
@@ -993,13 +990,13 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(theme::TEXT_SECONDARY)
                         .child(SharedString::from(title.to_owned())),
                 )
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(theme::TEXT_LABEL)
                         .text_color(muted)
                         .child(detail),
                 ),
@@ -1009,7 +1006,7 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
         let id = id.to_owned();
         Button::new(("baixar-de-novo", key))
             .ghost()
-            .xsmall()
+            .small()
             .icon(Icon::new(IconName::RotateCw))
             .tooltip("Baixar de novo")
             .on_click(on(weak, move |music, cx| music.redownload(id.clone(), cx)))
@@ -1031,7 +1028,7 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
             .child(
                 Button::new(("tirar-da-fila", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(Icon::new(IconName::Trash))
                     .tooltip("Tirar da fila")
                     .on_click(on(weak, move |music, cx| music.remove(index, cx))),
@@ -1040,13 +1037,18 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
     v_flex()
         .w(px(280.))
         .gap_2()
-        .child(div().text_size(px(13.)).font_semibold().child("Fila"))
+        .child(
+            div()
+                .text_size(theme::TEXT_SECONDARY)
+                .font_semibold()
+                .child("Fila"),
+        )
         .child(now)
         .children(queued)
         .when(music.state.queue.is_empty(), |list| {
             list.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(theme::TEXT_SMALL)
                     .text_color(muted)
                     .child("Nada na fila"),
             )
@@ -1066,14 +1068,14 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
         .mb_1()
         .p_1()
         .gap_1()
-        .rounded(px(8.))
+        .rounded(theme::RADIUS_PANEL)
         .border_1()
         .border_color(theme.border)
         .bg(theme.background);
     let line = |text: SharedString| {
         div()
             .p_2()
-            .text_size(px(12.))
+            .text_size(theme::TEXT_SMALL)
             .text_color(muted)
             .child(text)
             .into_any_element()
@@ -1098,7 +1100,7 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
                         .id(("resultado", index))
                         .p_1()
                         .gap_2()
-                        .rounded(px(6.))
+                        .rounded(theme::RADIUS)
                         .when(index == search.selected && !long, |row| {
                             row.bg(rgb(theme::HOVER))
                         })
@@ -1115,14 +1117,14 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(13.))
+                                        .text_size(theme::TEXT_SECONDARY)
                                         .font_semibold()
                                         .child(SharedString::from(track.title.clone())),
                                 )
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(11.))
+                                        .text_size(theme::TEXT_LABEL)
                                         .text_color(muted)
                                         .child(detail),
                                 ),
@@ -1157,21 +1159,21 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(theme::TEXT_SMALL)
                     .text_color(muted)
                     .child(format!("{}: {}", missed.track.title, missed.reason)),
             )
             .child(
                 Button::new(("tentar-musica", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label("Tentar de novo")
                     .on_click(on(&weak, move |music, cx| music.retry(index, cx))),
             )
             .child(
                 Button::new(("esquecer-musica", index))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(Icon::new(IconName::X))
                     .tooltip("Fechar")
                     .on_click(on(&weak, move |music, cx| music.dismiss(index, cx))),
@@ -1183,7 +1185,7 @@ pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElem
                 frame.child(
                     div()
                         .px_1()
-                        .text_size(px(12.))
+                        .text_size(theme::TEXT_SMALL)
                         .text_color(rgb(theme::LIVE))
                         .child(notice),
                 )
@@ -1209,7 +1211,7 @@ pub fn pill(
         h_flex()
             .w(px(240.))
             .flex_shrink_0()
-            .h(px(32.))
+            .h(theme::HEIGHT_MD)
             .pl_3()
             .pr_1()
             .gap_1()
@@ -1234,11 +1236,11 @@ pub fn pill(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(3.))
+                            .gap(theme::SPACE_XS)
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_size(theme::TEXT_SMALL)
                                     .child(SharedString::from(playing.title.clone())),
                             )
                             .child(
@@ -1257,8 +1259,8 @@ pub fn pill(
                             ),
                     ),
             )
-            .child(play_button("pilula-pausar", playing.paused, &weak).xsmall())
-            .child(skip_button("pilula-pular", &weak).xsmall())
+            .child(play_button("pilula-pausar", playing.paused, &weak).small())
+            .child(skip_button("pilula-pular", &weak).small())
             .into_any_element(),
     )
 }

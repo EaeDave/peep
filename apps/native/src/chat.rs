@@ -41,12 +41,10 @@ use crate::music::{self, Music};
 use crate::theme;
 
 pub const WIDTH: Pixels = px(320.);
-/// A mesma altura da barra do topo da janela.
-const BAR: Pixels = px(48.);
 /// A altura da caixa de texto com uma linha: os botões ao lado acompanham.
-const COMPOSER: Pixels = px(36.);
+const COMPOSER: Pixels = theme::HEIGHT_LG;
 /// A margem das linhas: a barra de rolagem ocupa 16 px da direita quando aparece.
-const INSET: Pixels = px(16.);
+const INSET: Pixels = theme::SPACE_LG;
 
 /// Enquanto digita, o aviso sai de novo a cada 3 s; quem recebe o esquece em 6 s.
 const TYPING_EVERY: Duration = Duration::from_secs(3);
@@ -221,7 +219,7 @@ fn header(author: &SharedString, at: Option<i64>, mine: bool, bot: bool, theme: 
     h_flex()
         .items_baseline()
         .gap_2()
-        .mb(px(3.))
+        .mb(theme::SPACE_XS)
         .when(bot, |header| {
             header.child(
                 Icon::new(IconName::Bot)
@@ -233,8 +231,8 @@ fn header(author: &SharedString, at: Option<i64>, mine: bool, bot: bool, theme: 
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.))
-                .font_semibold()
+                .text_size(theme::TEXT_SECONDARY)
+                .font_bold()
                 .when(mine, |name| name.text_color(theme.primary))
                 .child(author.clone()),
         )
@@ -242,7 +240,8 @@ fn header(author: &SharedString, at: Option<i64>, mine: bool, bot: bool, theme: 
             header.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(11.))
+                    .font_family(theme::MONO_FONT)
+                    .text_size(theme::TEXT_LABEL)
                     .text_color(theme.muted_foreground)
                     .child(model::clock(at)),
             )
@@ -901,15 +900,16 @@ impl Chat {
             .filter(|message| message.arrived.is_some_and(|at| at.elapsed() < ENTERING));
         let enter = entering.map_or(1., |message| {
             *Sequence::new((("mensagem", message.id as u64), "entrada"), 0.)
-                .with_step(1., theme::motion())
+                .with_step(1., theme::motion(theme::MOTION))
                 .sample(window, cx)
                 .value()
         });
         let theme = cx.theme();
-        let block = v_flex()
-            .w_full()
-            .px(INSET)
-            .pt(px(if grouped { 3. } else { 12. }));
+        let block = v_flex().w_full().px(INSET).pt(if grouped {
+            theme::SPACE_XS
+        } else {
+            theme::SPACE_MD
+        });
         let Some(message) = self.log.messages.get(ix) else {
             return match self.outgoing.get(ix - self.log.messages.len()) {
                 Some(outgoing) => self.outgoing_row(block, grouped, outgoing, cx),
@@ -947,7 +947,7 @@ impl Chat {
         match self.images.get(&file.id) {
             Some(Thumb::Ready(image)) => v_flex()
                 .mt_1()
-                .gap(px(3.))
+                .gap(theme::SPACE_XS)
                 .child({
                     let pixels = image.size(0);
                     let (width, height) = fit(pixels.width.0 as f32, pixels.height.0 as f32);
@@ -955,7 +955,7 @@ impl Chat {
                         .id(("imagem", id))
                         .w(px(width))
                         .h(px(height))
-                        .rounded(px(10.))
+                        .rounded(theme::RADIUS_PANEL)
                         .cursor_pointer()
                         .on_click(open)
                 })
@@ -963,7 +963,7 @@ impl Chat {
                     div()
                         .max_w_full()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(theme::TEXT_LABEL)
                         .text_color(theme.muted_foreground)
                         .child(format!("{} · {size}", file.name)),
                 )
@@ -972,7 +972,7 @@ impl Chat {
                 .mt_1()
                 .w_full()
                 .h(px(120.))
-                .rounded(px(10.))
+                .rounded(theme::RADIUS_PANEL)
                 .into_any_element(),
             // Vídeo, imagem grande demais ou que não baixou: abre fora do app.
             _ => div()
@@ -1028,7 +1028,7 @@ impl Chat {
                         AttachmentActions::new().child(
                             Button::new(("cancelar", key))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(Icon::new(IconName::X))
                                 .tooltip("Cancelar")
                                 .on_click(cx.listener(move |this, _, _, cx| this.discard(key, cx))),
@@ -1047,7 +1047,7 @@ impl Chat {
                     .child(
                         div()
                             .mt_1()
-                            .text_size(px(12.))
+                            .text_size(theme::TEXT_SMALL)
                             .text_color(rgb(theme::LIVE))
                             .child(error),
                     )
@@ -1057,7 +1057,7 @@ impl Chat {
                             .child(
                                 Button::new(("tentar", key))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label("Tentar de novo")
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.dispatch(key, cx)),
@@ -1066,7 +1066,7 @@ impl Chat {
                             .child(
                                 Button::new(("descartar", key))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label("Descartar")
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.discard(key, cx)),
@@ -1090,18 +1090,23 @@ impl Chat {
                     .px_2()
                     .py_1()
                     .gap_2()
-                    .rounded(px(6.))
+                    .rounded(theme::RADIUS)
                     .cursor_pointer()
                     .hover(|row| row.bg(rgb(theme::HOVER)))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.hint(command, window, cx)),
                     )
-                    .child(div().text_size(px(13.)).font_semibold().child(command))
+                    .child(
+                        div()
+                            .text_size(theme::TEXT_SECONDARY)
+                            .font_semibold()
+                            .child(command),
+                    )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(theme::TEXT_SMALL)
                             .text_color(theme.muted_foreground)
                             .child(hint),
                     )
@@ -1113,7 +1118,7 @@ impl Chat {
                 .mx_2()
                 .mb_1()
                 .p_1()
-                .rounded(px(8.))
+                .rounded(theme::RADIUS_PANEL)
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.background)
@@ -1154,7 +1159,12 @@ impl Chat {
                 )
                 .into_any_element(),
             History::Failed(error) => centered()
-                .child(div().text_size(px(13.)).text_color(muted).child(error))
+                .child(
+                    div()
+                        .text_size(theme::TEXT_SECONDARY)
+                        .text_color(muted)
+                        .child(error),
+                )
                 .child(
                     Button::new("recarregar")
                         .outline()
@@ -1166,7 +1176,7 @@ impl Chat {
             History::Ready => centered()
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(theme::TEXT_SECONDARY)
                         .text_color(muted)
                         .child("Nenhuma mensagem ainda"),
                 )
@@ -1215,13 +1225,13 @@ impl Render for Chat {
             .border_color(theme.sidebar_border)
             .child(
                 h_flex()
-                    .h(BAR)
+                    .h(theme::BAR)
                     .flex_shrink_0()
                     .px_4()
                     .border_b_1()
                     .border_color(theme.sidebar_border)
-                    .text_size(px(15.))
-                    .font_semibold()
+                    .text_size(theme::TEXT_TITLE)
+                    .font_bold()
                     .child("Chat"),
             )
             .children(card)
@@ -1265,11 +1275,11 @@ impl Render for Chat {
             )
             .child(
                 status
-                    .h(px(22.))
+                    .h(theme::HEIGHT_SM)
                     .flex_shrink_0()
                     .px(INSET)
                     .truncate()
-                    .text_size(px(11.)),
+                    .text_size(theme::TEXT_LABEL),
             )
     }
 }

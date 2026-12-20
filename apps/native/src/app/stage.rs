@@ -21,25 +21,24 @@ use gpui_kit::{
 };
 
 use super::{
-    Active, BAR, Face, Peep, avatar, column, column_cameras, faces, live_badge, my_column_camera,
-    tint,
+    Active, Face, Peep, avatar, column, column_cameras, faces, live_badge, my_column_camera, tint,
 };
 use crate::config::Corner;
 use crate::music;
 use crate::room::{Feed, Link};
 use crate::theme;
 
-const GAP: Pixels = px(12.);
-const MARGIN: Pixels = px(24.);
+const GAP: Pixels = theme::SPACE_MD;
+const MARGIN: Pixels = theme::SPACE_XL;
 /// Bloco da faixa embaixo do palco.
 const STRIP_TILE: Size<Pixels> = Size {
     width: px(130.),
     height: px(73.),
 };
-const STRIP_PAD: Pixels = px(8.);
-const COLUMN_GAP: Pixels = px(8.);
+const STRIP_PAD: Pixels = theme::SPACE_SM;
+const COLUMN_GAP: Pixels = theme::SPACE_SM;
 /// A altura da linha do "+N" embaixo da coluna.
-const MORE: Pixels = px(28.);
+const MORE: Pixels = theme::HEIGHT_MD;
 /// Da coluna às bordas. Em cima e embaixo mais longe, para não cobrir os controles.
 const COLUMN_MARGIN: Point<Pixels> = Point {
     x: px(16.),
@@ -128,7 +127,7 @@ fn paused() -> Div {
         .p_2()
         .bg(tint(theme::BLACK, 0.6))
         .text_center()
-        .text_size(px(13.))
+        .text_size(theme::TEXT_SECONDARY)
         .child(div().font_semibold().child("A transmissão continua."))
         .child("Prévia pausada para economizar.")
 }
@@ -171,7 +170,7 @@ impl Peep {
                         .justify_center()
                         .bg(rgb(theme::LIVE))
                         .text_color(background)
-                        .text_size(px(10.))
+                        .text_size(theme::TEXT_BADGE)
                         .font_bold()
                         .child(if unread > 99 {
                             "99+".to_string()
@@ -198,11 +197,11 @@ impl Peep {
         };
         let private = self.private_of(&room.code).is_some();
         let watching = Presence::new("assistindo", room.watching.is_some())
-            .transition(theme::motion())
+            .transition(theme::motion(theme::MOTION))
             .sample(window, cx)
             .progress;
         let controls = Presence::new("controles", !full || self.controls_shown())
-            .transition(theme::motion())
+            .transition(theme::motion(theme::MOTION))
             .sample(window, cx)
             .progress;
         let body = match room.snapshot.as_ref() {
@@ -288,7 +287,7 @@ impl Peep {
             return v_flex().child(body);
         }
         let bar = h_flex()
-            .h(BAR)
+            .h(theme::BAR)
             .flex_shrink_0()
             .px_3()
             .gap_2()
@@ -314,11 +313,8 @@ impl Peep {
                 div()
                     .flex_1()
                     .truncate()
-                    .text_size(px(15.))
-                    .font_semibold()
-                    .when(room.label.as_ref() == room.code, |label| {
-                        label.font_family(theme::CODE_FONT).text_size(px(13.))
-                    })
+                    .text_size(theme::TEXT_TITLE)
+                    .font_bold()
                     .child(room.label.clone()),
             )
             .child(
@@ -403,7 +399,7 @@ impl Peep {
             Some(drag) => (drag.at, Transition::new(Duration::ZERO)),
             None => (
                 corner_origin(self.config.cameras_corner, area, column),
-                theme::motion(),
+                theme::motion(theme::MOTION_PANEL),
             ),
         };
         let at = transition("coluna-cameras", target, policy, window, cx);
@@ -507,16 +503,16 @@ impl Peep {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, radius) = (theme.muted_foreground, theme.radius_lg);
+        let (muted, radius) = (theme.muted_foreground, theme::RADIUS_TILE);
         let ring = transition(
             (face.identity.clone(), "bloco"),
             if face.speaking { 1. } else { 0. },
-            theme::motion(),
+            theme::speaking_motion(face.speaking),
             window,
             cx,
         );
         let enter = Presence::new((face.identity.clone(), "entra"), true)
-            .transition(theme::motion())
+            .transition(theme::motion(theme::MOTION))
             .sample(window, cx)
             .progress;
         let camera = self.camera(face, size, window);
@@ -593,7 +589,7 @@ impl Peep {
             return self.my_screen_tile(face, size, small, window, cx);
         }
         let theme = cx.theme();
-        let (background, radius) = (theme.background, theme.radius_lg);
+        let (background, radius) = (theme.background, theme::RADIUS_TILE);
         let identity = face.identity.to_string();
         let watch = Button::new(SharedString::from(format!("assistir-{}", face.identity)))
             .label("Assistir")
@@ -613,7 +609,7 @@ impl Peep {
             .child(if small {
                 watch.primary().outline().small()
             } else {
-                watch.primary().large()
+                watch.primary()
             })
             .child(div().absolute().top_2().left_2().child(live_badge(
                 SharedString::from(format!("ao-vivo-{}", face.identity)),
@@ -644,7 +640,7 @@ impl Peep {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (background, radius) = (theme.background, theme.radius_lg);
+        let (background, radius) = (theme.background, theme::RADIUS_TILE);
         let pause = !window.is_window_active();
         let video = self.video(&face.identity, Feed::Screen);
         if let Some(video) = video {
@@ -711,7 +707,7 @@ impl Peep {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
-        let (background, radius) = (theme.background, theme.radius_lg);
+        let (background, radius) = (theme.background, theme::RADIUS_TILE);
         let (identity, feed) = key;
         // A faixa: as telas e depois as câmeras que não estão no palco, a minha por último.
         let strip: Vec<AnyElement> = if full {
@@ -803,14 +799,14 @@ impl Peep {
             .opacity(controls)
             .child(
                 h_flex()
-                    .h(px(30.))
+                    .h(theme::HEIGHT_MD)
                     .pl_1()
                     .pr_2()
                     .gap_2()
                     .rounded_full()
                     .bg(tint(theme::SURFACE, 0.85))
                     .when_some(face.as_ref(), |chip, face| {
-                        chip.child(avatar(&face.name, px(22.)))
+                        chip.child(avatar(&face.name, theme::AVATAR_ROW))
                             .child(name_label(face.name.clone()))
                     })
                     .when(screen, |chip| {
@@ -906,7 +902,7 @@ impl Peep {
                     .h(strip_height)
                     .flex_shrink_0()
                     .justify_center()
-                    .gap(px(10.))
+                    .gap_3()
                     .p(STRIP_PAD)
                     .bg(background)
                     .children(strip),
@@ -928,11 +924,11 @@ fn name_label(name: SharedString) -> Div {
     div()
         .min_w_0()
         .truncate()
-        .px_1()
-        .rounded(px(4.))
+        .px_2()
+        .rounded_full()
         .bg(tint(theme::BLACK, 0.35))
-        .text_size(px(13.))
-        .font_medium()
+        .text_size(theme::TEXT_SECONDARY)
+        .font_semibold()
         .child(name)
 }
 

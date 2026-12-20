@@ -484,13 +484,12 @@ impl Peep {
                 .ghost()
                 .selected(section == settings.section)
                 .w_full()
-                .h(px(40.))
+                .h(theme::HEIGHT_LG)
                 .px_4()
                 .child(
                     div()
                         .flex_1()
                         .text_left()
-                        .text_size(px(16.))
                         .when(section == settings.section, |label| label.font_semibold())
                         .child(section.title()),
                 )
@@ -521,21 +520,13 @@ impl Peep {
                     .bg(sidebar)
                     .border_r_1()
                     .border_color(line)
-                    .child(
-                        div()
-                            .px_4()
-                            .pb_2()
-                            .text_size(px(13.))
-                            .font_semibold()
-                            .text_color(muted)
-                            .child("Configurações"),
-                    )
+                    .child(theme::section_label("Configurações").px_4().pb_2())
                     .children(nav)
                     .child(div().flex_1())
                     .child(
                         div()
                             .px_4()
-                            .text_size(px(12.))
+                            .text_size(theme::TEXT_SMALL)
                             .text_color(muted)
                             .child(concat!("Peep ", env!("CARGO_PKG_VERSION"))),
                     ),
@@ -553,14 +544,14 @@ impl Peep {
                             .pr(px(68.))
                             .pt(px(32.))
                             .pb_8()
-                            .gap(px(28.))
+                            .gap_6()
                             .child(
                                 h_flex()
                                     .justify_between()
                                     .items_start()
                                     .child(
                                         div()
-                                            .text_size(px(24.))
+                                            .text_size(theme::TEXT_TITLE)
                                             .font_bold()
                                             .child(settings.section.title()),
                                     )
@@ -581,7 +572,7 @@ impl Peep {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.))
+                                                    .text_size(theme::TEXT_LABEL)
                                                     .text_color(muted)
                                                     .child("Esc"),
                                             ),
@@ -614,7 +605,7 @@ impl Peep {
             Button::new(id)
                 .outline()
                 .w(px(164.))
-                .h(px(44.))
+                .h(theme::HEIGHT_LG)
                 .px_4()
                 .bg(rgb(theme::SURFACE))
                 .when(active, |button| button.border_2().border_color(theme.ring))
@@ -622,30 +613,33 @@ impl Peep {
                     div()
                         .flex_1()
                         .text_left()
-                        .text_size(px(16.))
                         .when(active, |label| label.font_semibold())
                         .child(label),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.set_noise(value, cx)))
         };
         v_flex()
-            .gap(px(28.))
+            .gap_6()
             .child(
                 h_flex()
-                    .gap(px(40.))
+                    .gap_6()
                     .child(
-                        field("Microfone", muted(cx))
-                            .flex_1()
-                            .child(Select::new(&settings.mic).large().menu_width(px(360.))),
+                        field("Microfone").flex_1().child(
+                            Select::new(&settings.mic)
+                                .h(theme::HEIGHT_LG)
+                                .menu_width(px(360.)),
+                        ),
                     )
                     .child(
-                        field("Saída", muted(cx))
-                            .flex_1()
-                            .child(Select::new(&settings.output).large().menu_width(px(360.))),
+                        field("Saída").flex_1().child(
+                            Select::new(&settings.output)
+                                .h(theme::HEIGHT_LG)
+                                .menu_width(px(360.)),
+                        ),
                     ),
             )
             .child(
-                field("Teste do microfone", muted(cx))
+                field("Teste do microfone")
                     .child(
                         div()
                             .h(px(10.))
@@ -663,16 +657,16 @@ impl Peep {
                     .when_some(test_error, |field, why| {
                         field.child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(theme::TEXT_SECONDARY)
                                 .text_color(rgb(theme::WARNING))
                                 .child(why),
                         )
                     }),
             )
             .child(
-                field("Supressão de ruído", muted(cx)).child(
+                field("Supressão de ruído").child(
                     h_flex()
-                        .gap(px(10.))
+                        .gap_3()
                         // Sem modelo forte que rode bem em tempo real ainda.
                         .child(
                             noise("ruido-forte", "Forte", Noise::Strong)
@@ -703,14 +697,14 @@ impl Peep {
             (None, true) => "Nenhuma câmera encontrada".into(),
             (None, false) => "Prévia".into(),
         };
-        field("Câmera", muted(cx)).child(
+        field("Câmera").child(
             h_flex()
-                .gap(px(40.))
+                .gap_6()
                 .items_start()
                 .child(
                     div().flex_1().child(
                         Select::new(&settings.camera)
-                            .large()
+                            .h(theme::HEIGHT_LG)
                             .menu_width(px(360.))
                             .placeholder("Nenhuma câmera")
                             .disabled(none),
@@ -727,7 +721,6 @@ impl Peep {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(15.))
                         .text_color(theme.muted_foreground)
                         .map(|frame| match image {
                             Some(image) => frame.child(
@@ -745,19 +738,18 @@ impl Peep {
     }
 
     fn notifications(&self, cx: &mut Context<Self>) -> Div {
-        let muted = muted(cx);
         let row = |label: &'static str, switch: Switch| {
             h_flex()
-                .h(px(52.))
+                .h(theme::HEIGHT_XL)
                 .px_4()
-                .rounded(px(8.))
+                .rounded(theme::RADIUS)
                 .bg(rgb(theme::SURFACE))
                 .justify_between()
-                .child(div().text_size(px(15.)).child(label))
+                .child(label)
                 .child(switch.accessibility_label(label))
         };
         v_flex()
-            .gap(px(36.))
+            .gap_6()
             .child(
                 v_flex()
                     .gap_2()
@@ -777,7 +769,7 @@ impl Peep {
                     )),
             )
             .child(
-                field("App", muted).child(row(
+                field("App").child(row(
                     "Iniciar com o sistema",
                     // Lido do disco: a bandeja muda o mesmo estado.
                     Switch::new("iniciar")
@@ -826,21 +818,24 @@ impl Peep {
         });
         v_flex().gap_2().child(
             h_flex()
-                .h(px(60.))
+                .min_h(theme::HEIGHT_XL)
+                .py_2()
                 .px_4()
                 .gap_3()
-                .rounded(px(8.))
+                .rounded(theme::RADIUS)
                 .bg(rgb(theme::SURFACE))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
+                        .child(concat!("Peep ", env!("CARGO_PKG_VERSION")))
                         .child(
                             div()
-                                .text_size(px(15.))
-                                .child(concat!("Peep ", env!("CARGO_PKG_VERSION"))),
-                        )
-                        .child(div().truncate().text_color(muted).child(status)),
+                                .truncate()
+                                .text_size(theme::TEXT_SECONDARY)
+                                .text_color(muted)
+                                .child(status),
+                        ),
                 )
                 .children(button),
         )
@@ -858,10 +853,11 @@ impl Peep {
                 let url = server.api_url.clone();
                 let id = |what: &str| SharedString::from(format!("{what}-{}", server.api_url));
                 h_flex()
-                    .h(px(60.))
+                    .min_h(theme::HEIGHT_XL)
+                    .py_2()
                     .px_4()
                     .gap_3()
-                    .rounded(px(8.))
+                    .rounded(theme::RADIUS)
                     .bg(rgb(theme::SURFACE))
                     .when(current, |row| row.border_2().border_color(theme.ring))
                     .child(
@@ -871,14 +867,13 @@ impl Peep {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(15.))
                                     .font_semibold()
                                     .child(SharedString::from(server.label().to_string())),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.))
+                                    .text_size(theme::TEXT_SECONDARY)
                                     .text_color(muted)
                                     .child(SharedString::from(server.api_url.clone())),
                             ),
@@ -887,7 +882,7 @@ impl Peep {
                         if current {
                             return row.child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(theme::TEXT_SECONDARY)
                                     .font_semibold()
                                     .text_color(rgb(theme::SPEAKING))
                                     .child("Atual"),
@@ -910,19 +905,27 @@ impl Peep {
             })
             .collect();
         v_flex()
-            .gap(px(36.))
+            .gap_6()
             .child(v_flex().gap_2().children(rows))
             .child(
-                field("Adicionar servidor", muted)
+                field("Adicionar servidor")
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().child(Input::new(&settings.address).large()))
-                            .child(div().flex_1().child(Input::new(&settings.key).large()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&settings.address).h(theme::HEIGHT_LG)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&settings.key).h(theme::HEIGHT_LG)),
+                            )
                             .child(
                                 Button::new("adicionar-servidor")
                                     .primary()
-                                    .large()
+                                    .h(theme::HEIGHT_LG)
                                     .label("Adicionar")
                                     .loading(settings.adding.is_some())
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -933,7 +936,7 @@ impl Peep {
                     .when_some(settings.error, |field, error| {
                         field.child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(theme::TEXT_SECONDARY)
                                 .text_color(rgb(theme::LIVE))
                                 .child(error),
                         )
@@ -973,25 +976,19 @@ fn muted(cx: &Context<Peep>) -> gpui_kit::Hsla {
 }
 
 /// Um bloco com o rótulo em cima.
-fn field(label: &'static str, muted: gpui_kit::Hsla) -> Div {
-    v_flex().gap(px(10.)).child(
-        div()
-            .text_size(px(15.))
-            .font_semibold()
-            .text_color(muted)
-            .child(label),
-    )
+fn field(label: &'static str) -> Div {
+    v_flex().gap_2().child(theme::section_label(label))
 }
 
 fn shortcuts() -> Div {
     v_flex().gap_2().children(SHORTCUTS.map(|(keys, what)| {
         h_flex()
-            .h(px(48.))
+            .h(theme::HEIGHT_XL)
             .px_4()
-            .rounded(px(8.))
+            .rounded(theme::RADIUS)
             .bg(rgb(theme::SURFACE))
             .justify_between()
-            .child(div().text_size(px(15.)).child(what))
+            .child(what)
             .child(h_flex().gap_1().children(keys.split(' ').map(Kbd::label)))
     }))
 }
