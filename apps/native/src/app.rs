@@ -609,7 +609,13 @@ impl Peep {
                     }
                     this.server = Some(answer);
                     // A sala aberta antes da lista chegar (link de outro servidor) ganha o nome.
-                    if let Some(code) = this.room.as_ref().map(|room| room.code.clone()) {
+                    // Lista com erro não tem o nome: fica o que a sala já mostrava.
+                    if let Some(code) = this
+                        .room
+                        .as_ref()
+                        .filter(|_| matches!(this.server, Some(Ok(_))))
+                        .map(|room| room.code.clone())
+                    {
                         let label = this.label_of(&code);
                         if let Some(room) = &mut this.room {
                             room.label = label;

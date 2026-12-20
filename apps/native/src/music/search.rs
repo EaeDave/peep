@@ -34,13 +34,20 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Os yt-dlp rodando agora, pelo pid.
 static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
-/// Tira o pid de [`RUNNING`] quando o yt-dlp termina ou quem espera desiste.
-struct Running(Option<u32>);
+/// Tira o pid de [`RUNNING`] quando o yt-dlp termina; se quem espera desistiu antes, mata o
+/// yt-dlp e o Deno dele.
+struct Running {
+    pid: Option<u32>,
+    done: bool,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(pid) = self.0 {
+        if let Some(pid) = self.pid {
             RUNNING.lock().unwrap().retain(|running| *running != pid);
+            if !self.done {
+                kill(pid);
+            }
         }
     }
 }
@@ -49,20 +56,25 @@ impl Drop for Running {
 /// `kill_on_drop` só vale quando a tarefa cai.
 pub fn stop_all() {
     for pid in RUNNING.lock().unwrap().drain(..) {
-        #[cfg(unix)]
-        // SAFETY: só manda um sinal ao grupo que o yt-dlp abriu (`process_group(0)`).
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            std::process::Command::new("taskkill")
-                .args(["/F", "/T", "/PID", &pid.to_string()])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status()
-                .ok();
-        }
+        kill(pid);
+    }
+}
+
+/// Mata o yt-dlp `pid` e o que ele abriu.
+fn kill(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: só manda um sinal ao grupo que o yt-dlp abriu (`process_group(0)`).
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .ok();
     }
 }
 
@@ -76,8 +88,9 @@ async fn run(mut command: tokio::process::Command) -> Result<Vec<u8>, Failure> {
     let child = command.spawn().map_err(opened)?;
     let pid = child.id();
     RUNNING.lock().unwrap().extend(pid);
-    let _running = Running(pid);
+    let mut running = Running { pid, done: false };
     let output = child.wait_with_output().await.map_err(opened)?;
+    running.done = true;
     if output.status.success() {
         return Ok(output.stdout);
     }

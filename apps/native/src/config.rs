@@ -375,6 +375,12 @@ mod tests {
     fn silenced_person_plays_at_zero_and_keeps_the_chosen_volume() {
         let mut config = Config::default();
         assert_eq!(config.volume_of("", "Ana", false), 1.);
+        // O bot começa em 40% pela identidade; o nome não basta.
+        assert_eq!(
+            config.volume_of(crate::music::BOT, "Peep Music", false),
+            0.4
+        );
+        assert_eq!(config.volume_of("ana", "Peep Music", false), 1.);
         config.volumes.insert("Ana".into(), 0.4);
         config.stream_volumes.insert("Ana".into(), 1.5);
         assert_eq!(config.volume_of("", "Ana", false), 0.4);

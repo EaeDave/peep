@@ -316,6 +316,9 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         match answer {
+            // Sem as ferramentas, `/resume` e o baixar de novo só avisam: o `/failed` de `deliver`
+            // tiraria a música da vez.
+            Ok(Some(_)) if track.is_none() && self.tools(cx).is_none() => {}
             Ok(Some(id)) => {
                 let track = track
                     .filter(|track| track.id == id)
@@ -688,6 +691,8 @@ async fn attempt(
     uploads: &mut u32,
 ) -> Result<(), Failure> {
     let file = if *uploads > 0 {
+        // Toda tentativa depois do primeiro envio conta, mesmo a que não chega a enviar.
+        *uploads += 1;
         search::download(tools, id).await?
     } else {
         let left = PATIENCE.saturating_sub(started.elapsed());
@@ -696,7 +701,7 @@ async fn attempt(
             .map_err(|_| Failure::Offline)??
     };
     let bytes = std::fs::read(&file).map_err(|_| Failure::Broken)?;
-    *uploads += 1;
+    *uploads = (*uploads).max(1);
     match server.clone().upload(id.to_owned(), bytes).await {
         Ok(()) => Ok(()),
         Err(Refusal::Status(StatusCode::BAD_REQUEST)) => Err(Failure::Refused),

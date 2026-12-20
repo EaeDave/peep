@@ -163,12 +163,12 @@ pub enum Step {
     Stop,
 }
 
-/// Quantas vezes o envio começa antes de parar.
+/// Quantas tentativas, contadas do primeiro envio, antes de parar.
 const UPLOADS: u32 = 3;
 
 /// A decisão depois de uma falha, `elapsed` depois do pedido. `updated`: o yt-dlp já foi
 /// atualizado nesta música; `redownloaded`: o arquivo recusado já foi baixado de novo;
-/// `uploads`: quantas vezes o envio começou. Os 30 s só valem até o envio começar.
+/// `uploads`: tentativas desde o primeiro envio. Os 30 s só valem até o envio começar.
 pub fn next_step(
     failure: &Failure,
     elapsed: Duration,
@@ -448,9 +448,7 @@ impl Server {
     /// Envia o arquivo como o yt-dlp baixou. 409 (outro envio chegou antes) também serve: um
     /// envio meu que caiu o serviço troca pelo novo.
     pub async fn upload(self: Arc<Self>, id: String, file: Vec<u8>) -> Result<(), Refusal> {
-        // Sem limite total (o arquivo tem alguns MB e a conexão pode ser lenta): só desiste
-        // parado, como os downloads do atualizador.
-        let request = crate::update::HTTP
+        let request = UPLOAD
             .put(format!("{}/files/{id}", self.url))
             .query(&[("room", &self.code), ("identity", &self.identity)])
             .bearer_auth(&self.secret)
@@ -462,6 +460,15 @@ impl Server {
         }
     }
 }
+
+/// O cliente do envio: sem limite total nem de leitura (o hyper lê enquanto o corpo sobe, e o
+/// serviço fica calado até o fim). Envio parado, o serviço corta em 30 s e a escrita falha.
+static UPLOAD: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .expect("cliente HTTP não subiu")
+});
 
 /// A música que a resposta de `/play` ou `/redownload` pede: `need` e o `videoId` dela, ou
 /// `asked` quando o serviço não diz qual.
