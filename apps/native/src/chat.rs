@@ -1186,7 +1186,7 @@ impl Render for Chat {
             .and_then(|music| music::card(music, compact, window, cx));
         let popup = self.music.as_ref().and_then(|music| {
             let chat = cx.weak_entity();
-            let choose: Rc<dyn Fn(usize, &mut Window, &mut App)> =
+            let choose: music::Choose =
                 Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {
                     chat.update(cx, |chat, cx| chat.choose(index, window, cx))
                         .ok();

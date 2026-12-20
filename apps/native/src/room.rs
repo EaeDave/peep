@@ -79,14 +79,12 @@ const DEAFENED: &str = "ensurdecido";
 
 /// O nome do Peep Music na sala. Ele entra mais baixo que as vozes.
 pub const MUSIC_NAME: &str = "Peep Music";
+/// A identidade do Peep Music. Aqui, e não em `music`: o peep-eco usa este arquivo sem ele.
+pub const MUSIC_IDENTITY: &str = "peep-music";
 
 /// O volume de quem ainda não foi ajustado, pela identidade: o normal, e 40% para o Peep Music.
 pub fn default_volume(identity: &str) -> f32 {
-    if identity == crate::music::BOT {
-        0.4
-    } else {
-        1.0
-    }
+    if identity == MUSIC_IDENTITY { 0.4 } else { 1.0 }
 }
 
 #[derive(Clone, Debug, PartialEq)]

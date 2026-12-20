@@ -245,7 +245,7 @@ fn classify(error: &str) -> Failure {
         ),
     ];
     if let Some((_, why)) = RESTRICTED.iter().find(|(text, _)| error.contains(text)) {
-        return Failure::Restricted(*why);
+        return Failure::Restricted(why);
     }
     // 403 do YouTube é assinatura que o yt-dlp desatualizado não resolve, não a rede.
     const OFFLINE: [&str; 10] = [

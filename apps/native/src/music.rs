@@ -15,12 +15,12 @@ use std::time::Duration;
 use reqwest::{RequestBuilder, StatusCode, header};
 use serde::Deserialize;
 
-pub use self::panel::{Music, bot_label, card, pill, popup};
+pub use self::panel::{Choose, Music, bot_label, card, pill, popup};
 pub use self::search::stop_all;
 use crate::api::{HTTP, RUNTIME};
 
 /// A identidade do bot na sala.
-pub const BOT: &str = "peep-music";
+pub const BOT: &str = crate::room::MUSIC_IDENTITY;
 /// O tópico de dados em que o bot manda o estado.
 pub const TOPIC: &str = "peep.music";
 /// Música mais longa que isto não entra.
@@ -175,7 +175,7 @@ pub fn next_step(
     uploads: u32,
 ) -> Step {
     match failure {
-        Failure::Restricted(why) => Step::GiveUp(*why),
+        Failure::Restricted(why) => Step::GiveUp(why),
         _ if uploads >= UPLOADS => Step::Stop,
         Failure::Refused if uploads > 0 && redownloaded => Step::Stop,
         _ if uploads > 0 => Step::Retry,

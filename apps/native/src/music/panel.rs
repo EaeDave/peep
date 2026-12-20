@@ -238,7 +238,7 @@ impl Music {
         match command {
             Command::Play(None) => self.request(None, None, cx),
             Command::Play(Some(text)) => match video_id(&text) {
-                Some(id) => self.from_link(id, cx),
+                Some(id) => self.open_link(id, cx),
                 None => self.open_search(text, cx),
             },
             Command::Pause => self.control("pause", cx),
@@ -474,7 +474,7 @@ impl Music {
     }
 
     /// Link colado: pula a lista. Os dados do vídeo vêm do yt-dlp.
-    fn from_link(&mut self, id: String, cx: &mut Context<Self>) {
+    fn open_link(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(tools) = self.tools(cx) else {
             return;
         };
@@ -704,6 +704,9 @@ async fn attempt(
         Err(_) => Err(Failure::Offline),
     }
 }
+
+/// Um clique num resultado da busca, pelo índice.
+pub type Choose = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// Um clique que chama `act` no Peep Music.
 fn on(
@@ -958,11 +961,7 @@ fn queue_list(music: &Music, playing: &Playing, weak: &WeakEntity<Music>, cx: &A
 
 /// Acima do campo do chat: a lista do `/play`, ou as minhas músicas que não chegaram e o aviso.
 /// `choose` pede o resultado clicado (o chat limpa o campo).
-pub fn popup(
-    entity: &Entity<Music>,
-    choose: Rc<dyn Fn(usize, &mut Window, &mut App)>,
-    cx: &App,
-) -> Option<AnyElement> {
+pub fn popup(entity: &Entity<Music>, choose: Choose, cx: &App) -> Option<AnyElement> {
     let music = entity.read(cx);
     let weak = entity.downgrade();
     let theme = cx.theme();
