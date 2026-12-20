@@ -221,6 +221,7 @@ impl Render for Connect {
             .when(self.back, |row| {
                 row.child(
                     Button::new("cancelar")
+                        .active(theme::sink)
                         .outline()
                         .label("Cancelar")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ConnectEvent::Cancelled))),
@@ -228,6 +229,7 @@ impl Render for Connect {
             })
             .child(
                 Button::new("conectar")
+                    .active(theme::sink)
                     .primary()
                     .when(profile && self.error.is_none(), |button| button.flex_1())
                     .label(if profile { "Continuar" } else { "Conectar" })

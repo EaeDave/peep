@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use gpui_kit::base::motion::Transition;
 use gpui_kit::component::{Theme, ThemeConfig};
-use gpui_kit::{App, Div, FontWeight, Pixels, SharedString, div, prelude::*, px, rgb};
+use gpui_kit::{
+    App, Div, FontWeight, Pixels, SharedString, StyleRefinement, div, prelude::*, px, rgb,
+};
 
 /// Ao vivo e sair.
 pub const LIVE: u32 = 0xF26363;
@@ -96,11 +98,32 @@ pub const MOTION_PANEL: Duration = Duration::from_millis(220);
 pub const MOTION_SLOW: Duration = Duration::from_millis(300);
 /// Uma pulsação da bolinha do AO VIVO.
 pub const LIVE_PULSE: Duration = Duration::from_millis(1600);
+/// O aviso sobe com fade.
+pub const MOTION_NOTICE: Duration = Duration::from_millis(200);
+/// A linha da sala em que acabei de entrar acende e apaga.
+pub const MOTION_GLOW: Duration = Duration::from_millis(600);
+/// Quanto o aviso fica na tela.
+pub const NOTICE_TIME: Duration = Duration::from_secs(3);
+/// Quanto o ✓ fica no botão que copiou o link.
+pub const COPIED_TIME: Duration = Duration::from_millis(1500);
+/// O brilho da linha da sala em que acabei de entrar: a cor de ação nesta opacidade.
+pub const GLOW: f32 = 0.15;
 
 /// A transição de `speed`. Com "reduzir movimento" no sistema (lido pelo `gpui_kit::init`), o
 /// valor final é adotado na hora; as `Animation` do GPUI também param.
 pub fn motion(speed: Duration) -> Transition {
     Transition::new(speed)
+}
+
+/// Botão apertado afunda 1 px: `.active(theme::sink)`.
+pub fn sink(style: StyleRefinement) -> StyleRefinement {
+    style.top(px(1.))
+}
+
+/// O que resta de algo que apaga em `length` (1 no começo, 0 no fim), com a curva ease-out.
+pub fn fade_out(elapsed: Duration, length: Duration) -> f32 {
+    let done = (elapsed.as_secs_f32() / length.as_secs_f32()).clamp(0., 1.);
+    (1. - done).powi(3)
 }
 
 /// O anel de quem fala acende rápido e apaga devagar, para não piscar entre palavras.
@@ -262,5 +285,20 @@ mod tests {
             count[PERSON_COLORS.iter().position(|&c| c == color).unwrap()] += 1;
         }
         assert!(count.iter().all(|&c| (80..=120).contains(&c)), "{count:?}");
+    }
+
+    #[test]
+    fn fade_out_starts_full_ends_at_zero_and_only_goes_down() {
+        let length = MOTION_GLOW;
+        assert_eq!(fade_out(Duration::ZERO, length), 1.);
+        assert_eq!(fade_out(length, length), 0.);
+        assert_eq!(fade_out(length * 2, length), 0.);
+        let half = fade_out(length / 2, length);
+        assert!(
+            half > 0. && half < 0.5,
+            "ease-out apaga mais no começo: {half}"
+        );
+        assert!(fade_out(length / 4, length) > half);
+        assert!(fade_out(length * 3 / 4, length) < half);
     }
 }

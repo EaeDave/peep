@@ -123,6 +123,7 @@ impl ProfileForm {
 /// O quadrado de cada escolha; o escolhido em destaque.
 fn square(id: impl Into<gpui_kit::ElementId>, chosen: bool, cx: &App) -> Button {
     let button = Button::new(id)
+        .active(theme::sink)
         .with_size(theme::HEIGHT_LG)
         .size(theme::HEIGHT_LG);
     if chosen {
