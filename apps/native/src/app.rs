@@ -669,8 +669,8 @@ impl Peep {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Sem servidor ou sem nome não há para onde voltar, a não ser que um link tenha aberto.
-        let back = self.pending.is_some() || self.config.ready() && !self.config.name.is_empty();
+        // Sem servidor ou sem nome não há para onde voltar: o app não entra em sala sem os dois.
+        let back = self.config.ready() && !self.config.name.is_empty();
         let connect = cx.new(|cx| Connect::new(&shown, needs_server, notice, back, window, cx));
         self._connect_events = Some(cx.subscribe_in(
             &connect,
@@ -889,6 +889,17 @@ impl Peep {
     /// ordem da lista para todo app dar o mesmo nome (o motor só serve antes de ela listar a sala);
     /// a privada e a que ninguém conhece, o código.
     fn label_of(&self, code: &str) -> SharedString {
+        let live = self
+            .room
+            .as_ref()
+            .filter(|room| room.code == code)
+            .and_then(|room| room.snapshot.as_ref());
+        self.label_with(code, live)
+    }
+
+    /// [`Self::label_of`] com `live` no lugar do que o motor mostrava da sala aberta. Conectando
+    /// ou reconectando a lista do motor pode estar vazia: aí fica o código, sem `Sala vazia`.
+    fn label_with(&self, code: &str, live: Option<&Snapshot>) -> SharedString {
         if self.private_of(code).is_some() {
             return code.to_owned().into();
         }
@@ -897,13 +908,7 @@ impl Peep {
         {
             return room.label().into();
         }
-        let live = self
-            .room
-            .as_ref()
-            .filter(|room| room.code == code)
-            .and_then(|room| room.snapshot.as_ref())
-            .filter(|snapshot| snapshot.link != Link::Connecting);
-        match live {
+        match live.filter(|snapshot| snapshot.link == Link::Connected) {
             Some(snapshot) => {
                 let people = snapshot.members.iter();
                 api::people_label(people.map(|m| (m.identity.as_str(), m.name.as_str()))).into()
@@ -1285,6 +1290,16 @@ impl Peep {
             let reason = reason.clone().map(SharedString::from);
             return self.leave(reason, cx);
         }
+        // A temporária leva o nome de quem está nela, já com quem entrou ou saiu agora: o aviso
+        // de entrada usa o nome novo. Reconectando, a lista pode esvaziar: fica o nome que havia.
+        if let Some(code) = self.room.as_ref().map(|room| room.code.clone())
+            && snapshot.link == Link::Connected
+        {
+            let label = self.label_with(&code, Some(&snapshot));
+            if let Some(room) = &mut self.room {
+                room.label = label;
+            }
+        }
         let Some(room) = &mut self.room else {
             return;
         };
@@ -1369,9 +1384,6 @@ impl Peep {
             }));
         }
         room.snapshot = Some(snapshot.clone());
-        // A temporária leva o nome de quem está nela: muda a cada entrada e saída.
-        let code = room.code.clone();
-        let label = self.label_of(&code);
         // O chat precisa de uma janela: com ela fechada na bandeja, nasce quando ela voltar.
         if self.room.as_ref().is_some_and(|room| room.chat.is_none())
             && let Some(chat) = cx
@@ -1383,7 +1395,6 @@ impl Peep {
         let Some(room) = &mut self.room else {
             return;
         };
-        room.label = label;
         if let Some((_, why)) = snapshot
             .media_error
             .clone()

@@ -196,6 +196,7 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 // emoji passes on what a participant set as its emoji, dropped when it is too
 // long to be one: any participant writes its own attributes.
 func emoji(attr string) string {
+	attr = strings.TrimSpace(attr)
 	if utf8.RuneCountInString(attr) > maxEmojiRunes {
 		return ""
 	}

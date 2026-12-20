@@ -130,7 +130,9 @@ pub fn avatar(name: &str, emoji: &str, size: Pixels) -> Div {
         .rounded_full()
         .bg(rgb(person_color(name)));
     if !emoji.is_empty() {
+        // Um atributo com vários emojis não vaza do círculo.
         return circle
+            .overflow_hidden()
             .text_size(size * 0.52)
             .child(SharedString::from(emoji.to_owned()));
     }
