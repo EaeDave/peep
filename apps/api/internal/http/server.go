@@ -57,10 +57,11 @@ type Server struct {
 	chat     *chat.Store
 	chatRL   *limiter
 	previews *previews
+	events   *events
 }
 
 func New(cfg Config, store *rooms.Store, lk LiveKit, chats *chat.Store) *Server {
-	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), previews: &previews{m: map[stillKey]still{}}}
+	return &Server{cfg: cfg, store: store, lk: lk, chat: chats, rl: newLimiter(30, time.Minute), loginRL: newLimiter(5, time.Minute), chatRL: newLimiter(120, time.Minute), previews: &previews{m: map[stillKey]still{}}, events: newEvents()}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -68,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("POST /webhooks/livekit", s.livekitWebhook)
 	mux.Handle("GET /rooms", s.auth(s.listRooms))
+	mux.Handle("GET /rooms/events", s.auth(s.roomEvents))
 	mux.Handle("POST /rooms", s.auth(s.createRoom))
 	mux.Handle("POST /rooms/{code}/join", s.roomAuth(s.joinRoom))
 	mux.Handle("GET /rooms/{code}", s.roomAuth(s.getRoom))
@@ -178,6 +180,7 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "no free room code")
 		return
 	}
+	s.events.signal()
 	res := map[string]any{"code": code, "expiresAt": exp.UTC().Format(time.RFC3339)}
 	if b.Private {
 		// Never announced: the code would let any key holder in.
@@ -379,8 +382,8 @@ func (s *Server) rateLimit(h http.Handler) http.Handler {
 		switch {
 		// /internal: the Peep Music's lines all come from one address; only with its secret.
 		case p == "/healthz" || p == "/webhooks/livekit" || strings.HasPrefix(p, "/files/") || strings.HasPrefix(p, "/internal/") && s.fromMusic(r):
-		case r.Method == http.MethodGet && p == "/rooms":
-			l = s.chatRL // clients poll the list every 5 s; that must not eat the join/create budget
+		case r.Method == http.MethodGet && (p == "/rooms" || p == "/rooms/events"):
+			l = s.chatRL // clients poll the list every 5 s and hold the event stream; that must not eat the join/create budget
 		case strings.HasSuffix(p, "/messages") || strings.HasSuffix(p, "/files"):
 			l = s.chatRL // chatting needs more than the join/create budget
 		case strings.Contains(p, "/preview"):

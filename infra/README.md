@@ -92,7 +92,10 @@ Dynamic Configurations). O Traefik recarrega sozinho.
 ### Lista de salas e salas fixas
 
 `GET /rooms` (com a chave de convite) lista as salas e quem está em cada uma; o
-cliente consulta a cada 5 s. Salas fixas têm nome, nunca expiram e aparecem
+cliente consulta na hora em que `GET /rooms/events` (mesma chave, stream
+`text/event-stream`) manda `event: changed`, e a cada 5 s como reserva. O stream
+manda `: ping` a cada 25 s para proxies não cortarem a conexão parada; até 8
+streams por IP e 500 no total. Salas fixas têm nome, nunca expiram e aparecem
 mesmo vazias; o chat delas é apagado quando a sala esvazia. São criadas,
 renomeadas e removidas pelo administrador no painel `/admin` (`POST /admin/rooms`
 e `PATCH /admin/rooms/{code}` com `{"name"}`, `DELETE /admin/rooms/{code}`).
