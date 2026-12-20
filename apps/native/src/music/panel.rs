@@ -72,6 +72,8 @@ pub struct Music {
     timeline: Entity<SliderState>,
     /// A pessoa está arrastando a linha do tempo: o estado que chega não a puxa de volta.
     seeking: bool,
+    /// O bot estava na sala na última foto dela.
+    bot_here: bool,
     _timeline: Subscription,
     _tick: Task<()>,
     _load: Task<()>,
@@ -131,6 +133,7 @@ impl Music {
             thumbs: HashMap::new(),
             timeline,
             seeking: false,
+            bot_here: false,
             _timeline: subscription,
             _tick: tick,
             _load: Task::ready(()),
@@ -150,6 +153,15 @@ impl Music {
         });
     }
 
+    /// A sala mudou. O bot que saiu leva a música junto: o último estado dele pode não ter
+    /// chegado, porque ele o manda e desconecta logo em seguida. Só na saída: o estado lido
+    /// por HTTP antes de o bot entrar fica.
+    pub fn set_bot_here(&mut self, here: bool, cx: &mut Context<Self>) {
+        if self.bot_here && !here {
+            self.set_state(State::default(), cx);
+        }
+        self.bot_here = here;
+    }
     /// Um pacote do tópico `peep.music`, já conferido que veio do bot.
     pub fn on_data(&mut self, payload: &[u8], cx: &mut Context<Self>) {
         if let Some(state) = parse_state(payload) {
