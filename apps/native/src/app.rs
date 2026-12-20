@@ -649,10 +649,16 @@ impl Peep {
                     break;
                 }
                 let timer = cx.background_executor().timer(Duration::from_secs(5));
+                if failed {
+                    // Depois de uma falha, só o timer: um aviso logo em seguida gastaria a
+                    // tolerância do is_blip. Os avisos da espera a próxima consulta já cobre.
+                    timer.await;
+                    while changed.try_recv().is_ok() {}
+                    continue;
+                }
                 let woken = async {
-                    // Stream encerrado: só o timer acorda, sem girar em falso. Depois de uma
-                    // falha também: um aviso logo em seguida gastaria a tolerância do is_blip.
-                    if failed || changed.recv().await.is_none() {
+                    // Stream encerrado: só o timer acorda, sem girar em falso.
+                    if changed.recv().await.is_none() {
                         std::future::pending::<()>().await;
                     }
                 };

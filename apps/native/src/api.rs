@@ -280,11 +280,11 @@ pub fn room_events(base: String, secret: String) -> tokio::sync::mpsc::Receiver<
                     }
                 }
             }
-            // Até 1 s a mais, ao acaso: depois de um deploy os apps não voltam todos juntos.
-            let jitter = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |now| now.subsec_millis());
-            tokio::time::sleep(wait + Duration::from_millis(jitter.into())).await;
+            // Até 1 s a mais, ao acaso (chaves aleatórias do RandomState): depois de um deploy
+            // os apps não voltam todos juntos.
+            let jitter = std::hash::BuildHasher::build_hasher(&std::hash::RandomState::new());
+            let jitter = std::hash::Hasher::finish(&jitter) % 1000;
+            tokio::time::sleep(wait + Duration::from_millis(jitter)).await;
             wait = (wait * 2).min(Duration::from_secs(30));
         }
     };
