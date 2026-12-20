@@ -173,7 +173,14 @@ func (s *Server) collectRooms(ctx context.Context) ([]roomInfo, error) {
 			}
 			people = append(people, rp)
 		}
-		sort.Slice(people, func(a, b int) bool { return people[a].JoinedAt.Before(people[b].JoinedAt) })
+		// Identity breaks ties (JoinedAt is in seconds): the apps name a temporary room after its
+		// first people, so the order must not flip between two lists.
+		sort.Slice(people, func(a, b int) bool {
+			if !people[a].JoinedAt.Equal(people[b].JoinedAt) {
+				return people[a].JoinedAt.Before(people[b].JoinedAt)
+			}
+			return people[a].Identity < people[b].Identity
+		})
 		out[i].People = people
 	}
 	live := make(map[string]bool, len(res.Rooms))

@@ -120,6 +120,33 @@ func TestListRooms(t *testing.T) {
 	}
 }
 
+// People who joined in the same second keep one order: the apps name a
+// temporary room after them.
+func TestListRoomsSameSecondOrder(t *testing.T) {
+	now := time.Now()
+	people := []*livekit.ParticipantInfo{
+		{Identity: "leo-1", Name: "Léo", JoinedAt: now.Unix()},
+		{Identity: "bia-2", Name: "Bia", JoinedAt: now.Unix()},
+		{Identity: "caio-3", Name: "Caio", JoinedAt: now.Unix()},
+	}
+	lk := &fakeLK{live: map[string]int64{"GDN-K22": now.Unix()}, people: map[string][]*livekit.ParticipantInfo{"GDN-K22": people}}
+	h := New(Config{APIKey: "k", APISecret: "secretsecretsecretsecretsecret12", InviteSecret: "inv"}, newStore(t), lk, nil).Handler()
+	for range 20 {
+		var got listed
+		if err := json.Unmarshal(request(h, "GET", "/rooms", "inv", "").Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, p := range got.Rooms[0].People {
+			names = append(names, p.Name)
+		}
+		if strings.Join(names, ",") != "Bia,Caio,Léo" {
+			t.Fatalf("order %v", names)
+		}
+		lk.people["GDN-K22"] = []*livekit.ParticipantInfo{people[2], people[0], people[1]}
+	}
+}
+
 // Admin creates, closes and deletes fixed rooms; the chat dies with each call,
 // the room only when deleted.
 func TestFixedRoomLifecycle(t *testing.T) {

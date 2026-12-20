@@ -883,18 +883,17 @@ impl Peep {
         cx.notify();
     }
 
-    /// O nome da sala `code` na tela: a fixa pelo nome; a temporária pelo de quem está nela (a
-    /// aberta como o motor vê, que sabe antes da lista); a privada e a fora da lista, o código.
+    /// O nome da sala `code` na tela: a fixa pelo nome; a temporária pelo de quem está nela, na
+    /// ordem da lista para todo app dar o mesmo nome (o motor só serve antes de ela listar a sala);
+    /// a privada e a que ninguém conhece, o código.
     fn label_of(&self, code: &str) -> SharedString {
         if self.private_of(code).is_some() {
             return code.to_owned().into();
         }
-        let listed = match &self.server {
-            Some(Ok(server)) => server.rooms.iter().find(|room| room.code == code),
-            _ => None,
-        };
-        if let Some(room) = listed.filter(|room| !room.name.is_empty()) {
-            return room.name.clone().into();
+        if let Some(Ok(server)) = &self.server
+            && let Some(room) = server.rooms.iter().find(|room| room.code == code)
+        {
+            return room.label().into();
         }
         let live = self
             .room
@@ -902,14 +901,13 @@ impl Peep {
             .filter(|room| room.code == code)
             .and_then(|room| room.snapshot.as_ref())
             .filter(|snapshot| snapshot.link != Link::Connecting);
-        if let Some(snapshot) = live {
-            let people = snapshot.members.iter();
-            return api::people_label(people.map(|m| (m.identity.as_str(), m.name.as_str())))
-                .into();
+        match live {
+            Some(snapshot) => {
+                let people = snapshot.members.iter();
+                api::people_label(people.map(|m| (m.identity.as_str(), m.name.as_str()))).into()
+            }
+            None => code.to_owned().into(),
         }
-        listed
-            .map_or_else(|| code.to_owned(), |room| room.label())
-            .into()
     }
 
     /// Se dá para entrar na sala `code`: não é a aberta, e nenhuma atualização está em curso (ela
