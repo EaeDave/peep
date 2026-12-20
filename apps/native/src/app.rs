@@ -426,6 +426,9 @@ pub struct Peep {
     connect: Option<Entity<Connect>>,
     settings: Option<Settings>,
     room: Option<Active>,
+    /// As minhas identidades nas salas que deixei (cada entrada ganha uma nova): o servidor
+    /// ainda me lista na sala antiga por alguns segundos, e aqui eu já saí.
+    former: Vec<String>,
     private: Option<Private>,
     /// O link que chegou antes de a pessoa dizer o nome.
     pending: Option<RoomLink>,
@@ -480,6 +483,7 @@ impl Peep {
             connect: None,
             settings: None,
             room: None,
+            former: Vec::new(),
             private: None,
             pending: None,
             code,
@@ -589,8 +593,22 @@ impl Peep {
         self.server_name = self.config.host().to_string().into();
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                let answer = api::rooms(base.clone(), secret.clone()).await;
+                let mut answer = api::rooms(base.clone(), secret.clone()).await;
                 let alive = this.update(cx, |this, cx| {
+                    if let Ok(server) = &mut answer {
+                        // A que o servidor já não lista não precisa mais ser escondida.
+                        this.former.retain(|identity| {
+                            server.rooms.iter().any(|room| {
+                                room.people
+                                    .iter()
+                                    .any(|person| &person.identity == identity)
+                            })
+                        });
+                        for room in &mut server.rooms {
+                            room.people
+                                .retain(|person| !this.former.contains(&person.identity));
+                        }
+                    }
                     this.missed = is_blip(&this.server, &answer, this.missed);
                     if this.missed || this.server.as_ref() == Some(&answer) {
                         return;
@@ -974,6 +992,7 @@ impl Peep {
                 }
             }
         });
+        self.forget_me();
         self.room = Some(Active {
             label: self.label_of(&code),
             code,
@@ -1191,9 +1210,29 @@ impl Peep {
             .collect()
     }
 
+    /// Guarda a minha identidade na sala aberta e me tira dela na lista, sem esperar o servidor.
+    fn forget_me(&mut self) {
+        let Some(me) = self
+            .room
+            .as_ref()
+            .and_then(|room| room.snapshot.as_ref())
+            .and_then(|snapshot| snapshot.members.iter().find(|member| member.me))
+            .map(|member| member.identity.clone())
+        else {
+            return;
+        };
+        if let Some(Ok(server)) = &mut self.server {
+            for room in &mut server.rooms {
+                room.people.retain(|person| person.identity != me);
+            }
+        }
+        self.former.push(me);
+    }
+
     /// Sai da sala. `reason` vem quando não foi a pessoa que pediu, e vira aviso na janela, se
     /// ela estiver aberta.
     fn leave(&mut self, reason: Option<SharedString>, cx: &mut Context<Self>) {
+        self.forget_me();
         let was_in = self
             .room
             .take()
