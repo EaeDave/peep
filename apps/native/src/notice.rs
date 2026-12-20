@@ -113,6 +113,7 @@ pub fn layer(left: Pixels, right: Pixels, window: &mut Window, cx: &mut App) -> 
         });
     let card = h_flex()
         .relative()
+        .max_w_full()
         .top(theme::SPACE_SM * (1. - shown))
         .opacity(shown)
         .h(theme::HEIGHT_LG)
@@ -127,7 +128,8 @@ pub fn layer(left: Pixels, right: Pixels, window: &mut Window, cx: &mut App) -> 
         .font_semibold()
         .text_color(theme.popover_foreground)
         .child(mark)
-        .child(text);
+        // Uma linha só: um motivo longo (nome de arquivo, erro do servidor) corta em vez de vazar.
+        .child(div().min_w_0().truncate().child(text));
     // Por cima de tudo, até do vídeo do palco e dos menus.
     Some(
         deferred(
@@ -136,6 +138,7 @@ pub fn layer(left: Pixels, right: Pixels, window: &mut Window, cx: &mut App) -> 
                 .left(left)
                 .right(right)
                 .bottom(theme::SPACE_XL)
+                .px_4()
                 .justify_center()
                 .child(card),
         )

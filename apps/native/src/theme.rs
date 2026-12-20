@@ -216,5 +216,7 @@ mod tests {
             half > 0. && half < 0.5,
             "ease-out apaga mais no começo: {half}"
         );
+        assert!(fade_out(length / 4, length) > half);
+        assert!(fade_out(length * 3 / 4, length) < half);
     }
 }

@@ -841,7 +841,14 @@ impl Peep {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Close))
-                    .tooltip_with_action("Voltar para a grade", &Back, Some("Sala"))
+                    // Em tela cheia o Esc sai dela antes: o atalho só vale fora.
+                    .map(|button| {
+                        if full {
+                            button.tooltip("Voltar para a grade")
+                        } else {
+                            button.tooltip_with_action("Voltar para a grade", &Back, Some("Sala"))
+                        }
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.watch(None, cx))),
             );
         let volume = face

@@ -682,7 +682,12 @@ impl Peep {
             .label("Tela")
             .disabled(!ready)
             .selected(sharing.is_some())
-            .tooltip_with_action("Compartilhar tela", &ToggleScreen, Some("Sala"));
+            .map(|button| match sharing {
+                Some(_) => button.tooltip("Transmissão da tela"),
+                None => {
+                    button.tooltip_with_action("Compartilhar tela", &ToggleScreen, Some("Sala"))
+                }
+            });
         let screen = match sharing {
             Some(sharing) => Popover::new("menu-tela")
                 .anchor(Anchor::BottomLeft)
