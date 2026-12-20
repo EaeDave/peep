@@ -1958,14 +1958,14 @@ mod tests {
         let before = room.clone();
         let mut bot = room.members[1].clone();
         bot.identity = music::BOT.into();
-        bot.name = crate::room::MUSIC_NAME.into();
+        bot.name = crate::music::MUSIC_NAME.into();
         room.members.push(bot);
         // Entra sem som nem aviso, e não conta.
         assert_eq!(events(Some(&before), &room), []);
         assert_eq!(events(Some(&room), &before), []);
         assert_eq!(people(&faces(&room.members)), 2);
         assert_eq!(crate::room::default_volume(music::BOT), 0.4);
-        assert_eq!(crate::room::default_volume(crate::room::MUSIC_NAME), 1.);
+        assert_eq!(crate::room::default_volume(crate::music::MUSIC_NAME), 1.);
     }
 
     #[test]

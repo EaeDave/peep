@@ -77,8 +77,6 @@ const WATCHING: &str = "assistindo";
 /// O atributo em que cada um diz que desligou o som ("1"): todos veem o fone cortado.
 const DEAFENED: &str = "ensurdecido";
 
-/// O nome do Peep Music na sala. Ele entra mais baixo que as vozes.
-pub const MUSIC_NAME: &str = "Peep Music";
 /// A identidade do Peep Music. Aqui, e não em `music`: o peep-eco usa este arquivo sem ele.
 pub const MUSIC_IDENTITY: &str = "peep-music";
 

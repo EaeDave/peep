@@ -27,7 +27,7 @@ use super::{
     next_step, on_runtime, parse_state, rank, same_search, thumbnail, video_id,
 };
 use crate::api::HTTP;
-use crate::room::MUSIC_NAME;
+use crate::music::MUSIC_NAME;
 use crate::theme;
 
 enum Thumb {

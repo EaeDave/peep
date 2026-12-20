@@ -19,6 +19,8 @@ pub use self::panel::{Choose, Music, bot_label, card, pill, popup};
 pub use self::search::stop_all;
 use crate::api::{HTTP, RUNTIME};
 
+/// O nome do Peep Music na sala.
+pub const MUSIC_NAME: &str = "Peep Music";
 /// A identidade do bot na sala.
 pub const BOT: &str = crate::room::MUSIC_IDENTITY;
 /// O tópico de dados em que o bot manda o estado.
