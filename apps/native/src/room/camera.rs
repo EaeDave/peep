@@ -410,7 +410,12 @@ fn open(index: CameraIndex) -> Result<nokhwa::Camera, nokhwa::NokhwaError> {
             let formats = camera.compatible_camera_formats().unwrap_or_default();
             if let Some(best) = best_format(&formats) {
                 let exact = RequestedFormatType::Exact(best);
-                camera.set_camera_requset(RequestedFormat::new::<RgbAFormat>(exact))?;
+                // Formato que a webcam recusa: fica o que já abriu.
+                if let Err(error) =
+                    camera.set_camera_requset(RequestedFormat::new::<RgbAFormat>(exact))
+                {
+                    log::warn!("câmera: {best:?} recusado ({error})");
+                }
             }
             camera
         }
