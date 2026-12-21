@@ -395,14 +395,26 @@ fn why_not(error: &str, otherwise: &'static str) -> &'static str {
 }
 
 fn open(index: CameraIndex) -> Result<nokhwa::Camera, nokhwa::NokhwaError> {
-    // O `Closest` do nokhwa falha quando a webcam não tem o FrameFormat pedido ou a resolução exata
-    // (fps filtrado pela resolução pedida): abre em qualquer formato e escolhe aqui.
-    let any = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::None);
-    let mut camera = nokhwa::Camera::new(index, any)?;
-    if let Some(best) = best_format(&camera.compatible_camera_formats()?) {
-        let exact = RequestedFormatType::Exact(best);
-        camera.set_camera_requset(RequestedFormat::new::<RgbAFormat>(exact))?;
-    }
+    // MJPEG 720p30 casado contra a lista completa da webcam. O `Closest` do nokhwa falha sem MJPEG
+    // ou sem 1280x720 exato (fps filtrado pela resolução pedida): aí abre em qualquer formato e
+    // escolhe aqui. A lista do Windows só traz os dois primeiros tipos, por isso não vem antes.
+    let wanted = CameraFormat::new_from(1280, 720, FrameFormat::MJPEG, 30);
+    let closest = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
+    let mut camera = match nokhwa::Camera::new(index.clone(), closest) {
+        Ok(camera) => camera,
+        Err(error) => {
+            log::info!("câmera: sem MJPEG 720p ({error}), escolhendo outro formato");
+            let any = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::None);
+            let mut camera = nokhwa::Camera::new(index, any)?;
+            // Lista que falha (V4L com fps que não responde): fica o formato que abriu.
+            let formats = camera.compatible_camera_formats().unwrap_or_default();
+            if let Some(best) = best_format(&formats) {
+                let exact = RequestedFormatType::Exact(best);
+                camera.set_camera_requset(RequestedFormat::new::<RgbAFormat>(exact))?;
+            }
+            camera
+        }
+    };
     camera.open_stream()?;
     Ok(camera)
 }
