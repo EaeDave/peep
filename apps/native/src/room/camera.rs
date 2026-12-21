@@ -469,7 +469,10 @@ mod tests {
         assert_eq!(pick(&no_720), format(640, 480, FrameFormat::MJPEG, 30));
 
         // Formato que o decodificador não lê fica de fora.
-        assert_eq!(best_format(&[format(1280, 720, FrameFormat::GRAY, 30)]), None);
+        assert_eq!(
+            best_format(&[format(1280, 720, FrameFormat::GRAY, 30)]),
+            None
+        );
     }
 
     #[test]
