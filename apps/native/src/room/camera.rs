@@ -395,17 +395,90 @@ fn why_not(error: &str, otherwise: &'static str) -> &'static str {
 }
 
 fn open(index: CameraIndex) -> Result<nokhwa::Camera, nokhwa::NokhwaError> {
-    // 720p a 30 fps em MJPEG, ou o mais perto disso: em YUYV quase toda webcam USB cai para 10 fps.
+    // MJPEG 720p30 casado contra a lista completa da webcam. O `Closest` do nokhwa falha sem MJPEG
+    // ou sem 1280x720 exato (fps filtrado pela resolução pedida): aí abre em qualquer formato e
+    // escolhe aqui. A lista do Windows só traz os dois primeiros tipos, por isso não vem antes.
     let wanted = CameraFormat::new_from(1280, 720, FrameFormat::MJPEG, 30);
-    let format = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
-    let mut camera = nokhwa::Camera::new(index, format)?;
+    let closest = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(wanted));
+    let mut camera = match nokhwa::Camera::new(index.clone(), closest) {
+        Ok(camera) => camera,
+        Err(error) => {
+            log::info!("câmera: sem MJPEG 720p ({error}), escolhendo outro formato");
+            let any = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::None);
+            let mut camera = nokhwa::Camera::new(index, any)?;
+            // Lista que falha (V4L com fps que não responde): fica o formato que abriu.
+            let formats = camera.compatible_camera_formats().unwrap_or_default();
+            if let Some(best) = best_format(&formats) {
+                let exact = RequestedFormatType::Exact(best);
+                // Formato que a webcam recusa: fica o que já abriu.
+                if let Err(error) =
+                    camera.set_camera_requset(RequestedFormat::new::<RgbAFormat>(exact))
+                {
+                    log::warn!("câmera: {best:?} recusado ({error})");
+                }
+            }
+            camera
+        }
+    };
     camera.open_stream()?;
     Ok(camera)
+}
+
+/// O formato mais perto de 720p a 30 fps, preferindo MJPEG: em YUYV quase toda webcam USB cai
+/// para 10 fps.
+fn best_format(formats: &[CameraFormat]) -> Option<CameraFormat> {
+    const ORDER: [FrameFormat; 5] = [
+        FrameFormat::MJPEG,
+        FrameFormat::NV12,
+        FrameFormat::YUYV,
+        FrameFormat::RAWRGB,
+        FrameFormat::RAWBGR,
+    ];
+    formats
+        .iter()
+        .filter_map(|format| {
+            let rank = ORDER.iter().position(|f| *f == format.format())?;
+            let (w, h) = (format.width() as i64, format.height() as i64);
+            let distance = (w - 1280).pow(2) + (h - 720).pow(2);
+            let fps = (format.frame_rate() as i64 - 30).abs();
+            Some(((rank, distance, fps), *format))
+        })
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, format)| format)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_camera_opens_in_the_closest_format_it_has() {
+        let format = |w, h, frame, fps| CameraFormat::new_from(w, h, frame, fps);
+        let pick = |formats: &[CameraFormat]| best_format(formats).unwrap();
+
+        // Sem MJPEG (a webcam do Jonathas): o NV12 mais perto de 720p a 30 fps.
+        let no_mjpeg = [
+            format(640, 480, FrameFormat::YUYV, 30),
+            format(1280, 720, FrameFormat::NV12, 15),
+            format(1280, 720, FrameFormat::NV12, 30),
+            format(1920, 1080, FrameFormat::NV12, 30),
+        ];
+        assert_eq!(pick(&no_mjpeg), format(1280, 720, FrameFormat::NV12, 30));
+
+        // MJPEG sem 720p exato ainda ganha do YUYV em 720p.
+        let no_720 = [
+            format(1280, 720, FrameFormat::YUYV, 10),
+            format(640, 480, FrameFormat::MJPEG, 30),
+            format(1920, 1080, FrameFormat::MJPEG, 30),
+        ];
+        assert_eq!(pick(&no_720), format(640, 480, FrameFormat::MJPEG, 30));
+
+        // Formato que o decodificador não lê fica de fora.
+        assert_eq!(
+            best_format(&[format(1280, 720, FrameFormat::GRAY, 30)]),
+            None
+        );
+    }
 
     #[test]
     fn a_camera_that_does_not_open_says_why() {
